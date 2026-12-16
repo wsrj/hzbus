@@ -290,12 +290,30 @@ jobs:
           tree = ET.parse(xml_path)
           root = tree.getroot()
 
-          layers_node = root.find("Layers")
-          if layers_node is None:
-              raise SystemExit("<Layers> not found")
+          def local(tag):
+              return tag.split('}', 1)[-1] if '}' in tag else tag
 
-          # 公交线路样式
-          style_line = ET.SubElement(root, "Style", name="bus_lines_style")
+          # 找到真正的 <Map> 元素（处理命名空间）
+          if local(root.tag) != "Map":
+              map_el = None
+              for el in root.iter():
+                  if local(el.tag) == "Map":
+                      map_el = el
+                      break
+              if map_el is None:
+                  raise SystemExit("No <Map> element found")
+              root = map_el
+
+          # 已有 Layers 容器则用，否则直接用 Map 作为父节点
+          layers_node = None
+          for el in root:
+              if local(el.tag) == "Layers":
+                  layers_node = el
+                  break
+          parent = layers_node if layers_node is not None else root
+
+          # ---------- 样式（必须位于 Layer 之前） ----------
+          style_line = ET.Element("Style", name="bus_lines_style")
           rule = ET.SubElement(style_line, "Rule")
           ET.SubElement(rule, "LineSymbolizer", **{
               "stroke": "#1565C0",
@@ -303,9 +321,9 @@ jobs:
               "stroke-linecap": "round",
               "stroke-opacity": "0.85",
           })
+          root.insert(0, style_line)
 
-          # 公交站样式
-          style_stop = ET.SubElement(root, "Style", name="bus_stops_style")
+          style_stop = ET.Element("Style", name="bus_stops_style")
           rule2 = ET.SubElement(style_stop, "Rule")
           ET.SubElement(rule2, "MarkersSymbolizer", **{
               "allow-overlap": "true",
@@ -315,22 +333,26 @@ jobs:
               "width": "8",
               "height": "8",
           })
+          root.insert(1, style_stop)
 
-          layer_line = ET.SubElement(layers_node, "Layer",
+          # ---------- 图层（追加到末尾 → 渲染在最上层） ----------
+          layer_line = ET.SubElement(parent, "Layer",
               name="bus_lines",
               srs="+proj=longlat +datum=WGS84 +no_defs")
           ET.SubElement(layer_line, "StyleName").text = "bus_lines_style"
           ds1 = ET.SubElement(layer_line, "Datasource")
           ET.SubElement(ds1, "Parameter", name="type").text = "geojson"
           ET.SubElement(ds1, "Parameter", name="file").text = "tiles_work/bus/bus_lines.geojson"
+          ET.SubElement(ds1, "Parameter", name="layer").text = "OGRGeoJSON"
 
-          layer_stop = ET.SubElement(layers_node, "Layer",
+          layer_stop = ET.SubElement(parent, "Layer",
               name="bus_stops",
               srs="+proj=longlat +datum=WGS84 +no_defs")
           ET.SubElement(layer_stop, "StyleName").text = "bus_stops_style"
           ds2 = ET.SubElement(layer_stop, "Datasource")
           ET.SubElement(ds2, "Parameter", name="type").text = "geojson"
           ET.SubElement(ds2, "Parameter", name="file").text = "tiles_work/bus/bus_stops.geojson"
+          ET.SubElement(ds2, "Parameter", name="layer").text = "OGRGeoJSON"
 
           tree.write(xml_path, encoding="utf-8", xml_declaration=True)
           print("Injected bus layers into mapnik.xml")
