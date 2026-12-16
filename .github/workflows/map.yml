@@ -1,0 +1,420 @@
+name: render-map-carto
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_zoom:
+        description: "最小 zoom"
+        default: "14"
+      max_zoom:
+        description: "最大 zoom"
+        default: "17"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    services:
+      postgres:
+        image: postgis/postgis:15-3.3
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gis
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install deps
+        run: |
+          sudo sed -i 's/azure.archive.ubuntu.com/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list.d/ubuntu.sources || true
+          sudo sed -i 's/azure.archive.ubuntu.com/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list || true
+
+          sudo apt-get update -o Acquire::http::Timeout=15 -o Acquire::Retries=3
+          sudo apt-get install -y -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
+            osmium-tool osm2pgsql \
+            mapnik-utils \
+            libmapnik-dev libmapnik3.1 \
+            fonts-noto-cjk fonts-noto fonts-dejavu \
+            fonts-noto-color-emoji fonts-hanazono \
+            nodejs npm \
+            python3-psycopg2 python3-yaml python3-requests \
+            gdal-bin libgdal-dev
+
+          # 关键：mapnik python 绑定走 pip（apt 的 python3-mapnik 在 24.04 已移除）
+          python3 -m pip install --upgrade pip
+          python3 -m pip install mapnik || \
+            python3 -m pip install --no-binary :all: mapnik
+
+          sudo npm install -g carto
+
+      - name: Clone openstreetmap-carto
+        run: |
+          git clone --depth 1 https://github.com/gravitystorm/openstreetmap-carto.git carto
+
+      - name: Download Geofabrik extract
+        run: |
+          curl -L -o guangdong.osm.pbf \
+            https://download.geofabrik.de/asia/china/guangdong-latest.osm.pbf
+
+      - name: Extract street bbox (Expanded)
+        run: |
+          osmium extract \
+            -b 114.37,23.05,114.44,23.12 \
+            --strategy smart \
+            guangdong.osm.pbf -o street_raw.osm.pbf
+
+      - name: Remove military data
+        run: |
+          osmium tags-filter \
+            -i \
+            street_raw.osm.pbf \
+            landuse=military \
+            military \
+            -o street.osm.pbf
+
+      - name: Init PostGIS
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d gis <<'SQL'
+          CREATE EXTENSION IF NOT EXISTS postgis;
+          CREATE EXTENSION IF NOT EXISTS hstore;
+          CREATE TABLE IF NOT EXISTS water_polygons (way geometry);
+          CREATE TABLE IF NOT EXISTS simplified_water_polygons (way geometry);
+          CREATE TABLE IF NOT EXISTS icesheet_polygons (way geometry);
+          CREATE TABLE IF NOT EXISTS icesheet_outlines (way geometry, ice_edge text);
+          SQL
+          psql -h localhost -U postgres -d gis -c "ALTER SYSTEM SET jit=off;"
+          psql -h localhost -U postgres -d gis -c "SELECT pg_reload_conf();"
+
+      - name: Import to PostGIS (flex)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          osm2pgsql \
+            -H localhost -U postgres -d gis \
+            -O flex \
+            -S carto/openstreetmap-carto-flex.lua \
+            street.osm.pbf
+
+      - name: Install SQL functions, indexes, common-values
+        env:
+          PGPASSWORD: postgres
+        run: |
+          cd carto
+          psql -h localhost -U postgres -d gis -f functions.sql
+          psql -h localhost -U postgres -d gis -f common-values.sql
+          psql -h localhost -U postgres -d gis -f indexes.sql
+
+      - name: Download external shapefiles (best effort)
+        env:
+          PGPASSWORD: postgres
+          PGHOST: localhost
+          PGUSER: postgres
+          PGDATABASE: gis
+        run: |
+          cd carto
+          python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
+
+      - name: Force Fonts, Patch TCP & Enlarge Text Globally
+        run: |
+          cd carto
+          python3 - <<'PY'
+          import re, os
+
+          fonts_mss = """@book-fonts:    "Noto Sans CJK SC Regular", "Noto Sans Regular", "Noto Sans CJK JP Regular";
+          @bold-fonts:    "Noto Sans CJK SC Bold", "Noto Sans Bold", "Noto Sans CJK JP Bold", @book-fonts;
+          @oblique-fonts: "Noto Sans CJK SC Regular", "Noto Sans Italic", @book-fonts;
+          """
+          with open("style/fonts.mss", "w") as f:
+              f.write(fonts_mss)
+
+          with open("project.mml", "r") as f:
+              src = f.read()
+
+          def repl_db(m):
+              indent = m.group(1)
+              return (f'{indent}dbname: "gis"\n'
+                      f'{indent}host: "localhost"\n'
+                      f'{indent}user: "postgres"\n'
+                      f'{indent}password: "postgres"\n'
+                      f'{indent}port: "5432"')
+
+          src, n = re.subn(r'( *)dbname: "gis"', repl_db, src, count=1)
+          assert n == 1, "dbname replacement failed"
+
+          with open("project.mml", "w") as f:
+              f.write(src)
+
+          # 全局放大字号 1.6x
+          def enlarge_size(match):
+              val = float(match.group(2))
+              return f"{match.group(1)}{val * 1.6:.1f}"
+
+          pattern = re.compile(r'(text-size:\s*)([\d\.]+)')
+          total_replaced = 0
+          for root, dirs, files in os.walk("."):
+              for file in files:
+                  if file.endswith(".mss") or file.endswith(".mml"):
+                      filepath = os.path.join(root, file)
+                      with open(filepath, "r") as f:
+                          content = f.read()
+                      new_content, count = pattern.subn(enlarge_size, content)
+                      if count > 0:
+                          with open(filepath, "w") as f:
+                              f.write(new_content)
+                          total_replaced += count
+          print(f"Enlarged {total_replaced} text-size definitions by 1.6x.")
+          PY
+
+      - name: Build mapnik.xml
+        run: |
+          cd carto
+          carto -a "3.0.22" project.mml > mapnik.xml
+          ls -lh mapnik.xml
+
+      # ============ 抓取公交数据并转 GeoJSON ============
+      - name: Fetch bus data (Overpass) -> GeoJSON
+        run: |
+          mkdir -p tiles_work/bus
+          python3 - <<'PY'
+          import json, requests, sys
+
+          S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
+          bbox = f"{S},{W},{N},{E}"
+
+          q = f"""
+          [out:json][timeout:180];
+          (
+            relation["type"="route"]["route"~"bus|trolleybus"]({bbox});
+            node["highway"="bus_stop"]({bbox});
+            node["public_transport"="platform"]["bus"="yes"]({bbox});
+          );
+          out body;
+          >;
+          out skel qt;
+          """
+
+          endpoints = [
+              "https://overpass-api.de/api/interpreter",
+              "https://overpass.kumi.systems/api/interpreter",
+              "https://overpass.private.coffee/api/interpreter",
+          ]
+          data = None
+          for ep in endpoints:
+              try:
+                  r = requests.post(ep, data={"data": q}, timeout=180)
+                  r.raise_for_status()
+                  data = r.json()
+                  print(f"Overpass OK via {ep}, elements={len(data.get('elements',[]))}")
+                  break
+              except Exception as e:
+                  print(f"Overpass fail {ep}: {e}", file=sys.stderr)
+          if data is None:
+              print("WARNING: no bus data, continuing with empty set")
+              data = {"elements": []}
+
+          nodes = {}
+          for el in data["elements"]:
+              if el["type"] == "node":
+                  nodes[el["id"]] = (el["lon"], el["lat"])
+
+          relations = [e for e in data["elements"] if e["type"] == "relation"]
+          ways = {e["id"]: e for e in data["elements"] if e["type"] == "way"}
+
+          line_features = []
+          for rel in relations:
+              tags = rel.get("tags", {})
+              name = tags.get("name", "bus")
+              ref  = tags.get("ref", "")
+              label = f"{ref} {name}".strip()
+              for m in rel.get("members", []):
+                  if m["type"] == "way" and m["ref"] in ways:
+                      w = ways[m["ref"]]
+                      coords = [nodes[n] for n in w.get("nodes", []) if n in nodes]
+                      if len(coords) >= 2:
+                          line_features.append({
+                              "type": "Feature",
+                              "properties": {"name": label, "ref": ref},
+                              "geometry": {"type": "LineString", "coordinates": coords},
+                          })
+
+          stop_features = []
+          for el in data["elements"]:
+              if el["type"] != "node":
+                  continue
+              tags = el.get("tags", {})
+              if tags.get("highway") == "bus_stop" or \
+                 (tags.get("public_transport") == "platform" and tags.get("bus") == "yes"):
+                  stop_features.append({
+                      "type": "Feature",
+                      "properties": {"name": tags.get("name", "")},
+                      "geometry": {"type": "Point", "coordinates": [el["lon"], el["lat"]]},
+                  })
+
+          def dump(fc, path):
+              with open(path, "w", encoding="utf-8") as f:
+                  json.dump(fc, f, ensure_ascii=False)
+
+          dump({"type": "FeatureCollection", "features": line_features},
+               "tiles_work/bus/bus_lines.geojson")
+          dump({"type": "FeatureCollection", "features": stop_features},
+               "tiles_work/bus/bus_stops.geojson")
+
+          print(f"bus lines: {len(line_features)}, bus stops: {len(stop_features)}")
+          PY
+
+      # ============ 在 mapnik.xml 中注入公交图层 ============
+      - name: Inject bus layers into mapnik.xml
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          xml_path = "carto/mapnik.xml"
+          tree = ET.parse(xml_path)
+          root = tree.getroot()
+
+          layers_node = root.find("Layers")
+          if layers_node is None:
+              raise SystemExit("<Layers> not found")
+
+          # 公交线路样式
+          style_line = ET.SubElement(root, "Style", name="bus_lines_style")
+          rule = ET.SubElement(style_line, "Rule")
+          ET.SubElement(rule, "LineSymbolizer", **{
+              "stroke": "#1565C0",
+              "stroke-width": "2.5",
+              "stroke-linecap": "round",
+              "stroke-opacity": "0.85",
+          })
+
+          # 公交站样式
+          style_stop = ET.SubElement(root, "Style", name="bus_stops_style")
+          rule2 = ET.SubElement(style_stop, "Rule")
+          ET.SubElement(rule2, "MarkersSymbolizer", **{
+              "allow-overlap": "true",
+              "fill": "#FFFFFF",
+              "stroke": "#D32F2F",
+              "stroke-width": "1.5",
+              "width": "8",
+              "height": "8",
+          })
+
+          layer_line = ET.SubElement(layers_node, "Layer",
+              name="bus_lines",
+              srs="+proj=longlat +datum=WGS84 +no_defs")
+          ET.SubElement(layer_line, "StyleName").text = "bus_lines_style"
+          ds1 = ET.SubElement(layer_line, "Datasource")
+          ET.SubElement(ds1, "Parameter", name="type").text = "geojson"
+          ET.SubElement(ds1, "Parameter", name="file").text = "tiles_work/bus/bus_lines.geojson"
+
+          layer_stop = ET.SubElement(layers_node, "Layer",
+              name="bus_stops",
+              srs="+proj=longlat +datum=WGS84 +no_defs")
+          ET.SubElement(layer_stop, "StyleName").text = "bus_stops_style"
+          ds2 = ET.SubElement(layer_stop, "Datasource")
+          ET.SubElement(ds2, "Parameter", name="type").text = "geojson"
+          ET.SubElement(ds2, "Parameter", name="file").text = "tiles_work/bus/bus_stops.geojson"
+
+          tree.write(xml_path, encoding="utf-8", xml_declaration=True)
+          print("Injected bus layers into mapnik.xml")
+          PY
+
+      # ============ 清空旧瓦片 ============
+      - name: Clean old tiles
+        run: |
+          rm -rf tiles
+          mkdir -p tiles
+
+      # ============ 按 z/x/y 渲染瓦片 ============
+      - name: Render tiles z/x/y
+        env:
+          MIN_Z: ${{ github.event.inputs.min_zoom || '14' }}
+          MAX_Z: ${{ github.event.inputs.max_zoom || '17' }}
+        run: |
+          python3 - <<'PY'
+          import os, math, time
+          import mapnik
+
+          S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
+          MIN_Z = int(os.environ.get("MIN_Z", "14"))
+          MAX_Z = int(os.environ.get("MAX_Z", "17"))
+
+          WORLD = 20037508.342789244
+          TILE = 256
+
+          def lonlat_to_tile(lon, lat, z):
+              lat_rad = math.radians(lat)
+              n = 2.0 ** z
+              x = int((lon + 180.0) / 360.0 * n)
+              y = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+              return x, y
+
+          def tile_to_merc_bbox(x, y, z):
+              n = 2.0 ** z
+              tile_size = (2 * WORLD) / n
+              minx = -WORLD + x * tile_size
+              maxx = minx + tile_size
+              maxy = WORLD - y * tile_size
+              miny = maxy - tile_size
+              return minx, miny, maxx, maxy
+
+          x0, y0 = lonlat_to_tile(W, N, MAX_Z)
+          x1, y1 = lonlat_to_tile(E, S, MAX_Z)
+          x1 = max(x1, x0); y1 = max(y1, y0)
+
+          os.makedirs("tiles", exist_ok=True)
+          total = 0
+          t_start = time.time()
+
+          for z in range(MIN_Z, MAX_Z + 1):
+              shift = MAX_Z - z
+              x_min, x_max = x0 >> shift, x1 >> shift
+              y_min, y_max = y0 >> shift, y1 >> shift
+
+              m = mapnik.Map(TILE, TILE)
+              mapnik.load_map(m, "carto/mapnik.xml")
+              m.srs = "+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs"
+              m.buffer_size = 64
+
+              count = 0
+              for x in range(x_min, x_max + 1):
+                  for y in range(y_min, y_max + 1):
+                      minx, miny, maxx, maxy = tile_to_merc_bbox(x, y, z)
+                      m.zoom_to_box(mapnik.Box2d(minx, miny, maxx, maxy))
+                      outdir = f"tiles/{z}/{x}"
+                      os.makedirs(outdir, exist_ok=True)
+                      mapnik.render_to_file(m, f"{outdir}/{y}.png")
+                      count += 1
+                      total += 1
+
+              print(f"z={z}: {count} tiles, elapsed={time.time()-t_start:.1f}s")
+
+          print(f"ALL DONE: {total} tiles in {time.time()-t_start:.1f}s")
+          PY
+
+      # ============ 提交瓦片回仓库 ============
+      - name: Commit tiles to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A tiles
+
+          if git diff --cached --quiet; then
+            echo "No tile changes."
+          else
+            git commit -m "chore(tiles): update rendered tiles [$(date -u +%Y-%m-%dT%H:%M:%SZ)]"
+            git push || git push --force-with-lease
+          fi
