@@ -37,21 +37,26 @@ jobs:
 
       - name: Install deps
         run: |
-          sudo sed -i 's/azure.archive.ubuntu.com/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list.d/ubuntu.sources || true
-          sudo sed -i 's/azure.archive.ubuntu.com/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.list || true
+          # 换源（兼容新旧两种 sources 格式；用 | 作分隔符避免 / 冲突）
+          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list 2>/dev/null || true
 
           sudo apt-get update -o Acquire::http::Timeout=15 -o Acquire::Retries=3
+
+          # 只装 libmapnik-dev（自动带正确版本 runtime），不要写死 libmapnik3.1
           sudo apt-get install -y -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
             osmium-tool osm2pgsql \
-            mapnik-utils \
-            libmapnik-dev libmapnik3.1 \
+            mapnik-utils libmapnik-dev \
             fonts-noto-cjk fonts-noto fonts-dejavu \
             fonts-noto-color-emoji fonts-hanazono \
             nodejs npm \
             python3-psycopg2 python3-yaml python3-requests \
             gdal-bin libgdal-dev
 
-          # 关键：mapnik python 绑定走 pip（apt 的 python3-mapnik 在 24.04 已移除）
+          # 可选：若 python3-mapnik 存在则装（26.04 一般没有，不装也不影响）
+          sudo apt-get install -y python3-mapnik 2>/dev/null || echo "python3-mapnik not available, will use pip"
+
+          # mapnik python 绑定走 pip（apt 的 python3-mapnik 已移除）
           python3 -m pip install --upgrade pip
           python3 -m pip install mapnik || \
             python3 -m pip install --no-binary :all: mapnik
