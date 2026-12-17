@@ -189,6 +189,21 @@ jobs:
           carto -a "3.0.22" project.mml > mapnik.xml
           ls -lh mapnik.xml
 
+      # ============ 调试：确认 XML 顶层结构 ============
+      - name: Inspect mapnik.xml structure
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          tree = ET.parse("carto/mapnik.xml")
+          root = tree.getroot()
+          print("ROOT TAG:", root.tag)
+          print("TOP-LEVEL CHILDREN:")
+          c = Counter(ch.tag for ch in root)
+          for tag, n in c.most_common():
+              print(f"  {tag}: {n}")
+          PY
+
       # ============ 抓取公交数据并转 GeoJSON ============
       - name: Fetch bus data (Overpass) -> GeoJSON
         run: |
@@ -280,82 +295,67 @@ jobs:
           print(f"bus lines: {len(line_features)}, bus stops: {len(stop_features)}")
           PY
 
-      # ============ 在 mapnik.xml 中注入公交图层 ============
+      # ============ 字符串拼接注入公交图层（不依赖 XML 结构） ============
       - name: Inject bus layers into mapnik.xml
         run: |
           python3 - <<'PY'
-          import xml.etree.ElementTree as ET
+          import re
 
           xml_path = "carto/mapnik.xml"
-          tree = ET.parse(xml_path)
-          root = tree.getroot()
+          with open(xml_path, "r", encoding="utf-8") as f:
+              src = f.read()
 
-          def local(tag):
-              return tag.split('}', 1)[-1] if '}' in tag else tag
+          # 1) 找到 <Map ...> 开标签
+          m = re.search(r'<Map\b[^>]*>', src)
+          if not m:
+              raise SystemExit("No <Map> tag found")
+          map_open_end = m.end()
 
-          # 找到真正的 <Map> 元素（处理命名空间）
-          if local(root.tag) != "Map":
-              map_el = None
-              for el in root.iter():
-                  if local(el.tag) == "Map":
-                      map_el = el
-                      break
-              if map_el is None:
-                  raise SystemExit("No <Map> element found")
-              root = map_el
+          # 2) 找到 </Map> 闭标签
+          map_close = src.rfind("</Map>")
+          if map_close == -1:
+              raise SystemExit("No </Map> tag found")
 
-          # 已有 Layers 容器则用，否则直接用 Map 作为父节点
-          layers_node = None
-          for el in root:
-              if local(el.tag) == "Layers":
-                  layers_node = el
-                  break
-          parent = layers_node if layers_node is not None else root
+          # 3) Style 片段（必须在 Layer 之前定义；插在 <Map> 之后最前）
+          styles = """
+          <Style name="bus_lines_style">
+            <Rule>
+              <LineSymbolizer stroke="#1565C0" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.85"/>
+            </Rule>
+          </Style>
+          <Style name="bus_stops_style">
+            <Rule>
+              <MarkersSymbolizer allow-overlap="true" fill="#FFFFFF" stroke="#D32F2F" stroke-width="1.5" width="8" height="8"/>
+            </Rule>
+          </Style>
+          """
 
-          # ---------- 样式（必须位于 Layer 之前） ----------
-          style_line = ET.Element("Style", name="bus_lines_style")
-          rule = ET.SubElement(style_line, "Rule")
-          ET.SubElement(rule, "LineSymbolizer", **{
-              "stroke": "#1565C0",
-              "stroke-width": "2.5",
-              "stroke-linecap": "round",
-              "stroke-opacity": "0.85",
-          })
-          root.insert(0, style_line)
+          # 4) Layer 片段（追加到 </Map> 前，渲染在最上层）
+          layers = """
+          <Layer name="bus_lines" srs="+proj=longlat +datum=WGS84 +no_defs">
+            <StyleName>bus_lines_style</StyleName>
+            <Datasource>
+              <Parameter name="type">geojson</Parameter>
+              <Parameter name="file">tiles_work/bus/bus_lines.geojson</Parameter>
+              <Parameter name="layer">OGRGeoJSON</Parameter>
+            </Datasource>
+          </Layer>
+          <Layer name="bus_stops" srs="+proj=longlat +datum=WGS84 +no_defs">
+            <StyleName>bus_stops_style</StyleName>
+            <Datasource>
+              <Parameter name="type">geojson</Parameter>
+              <Parameter name="file">tiles_work/bus/bus_stops.geojson</Parameter>
+              <Parameter name="layer">OGRGeoJSON</Parameter>
+            </Datasource>
+          </Layer>
+          """
 
-          style_stop = ET.Element("Style", name="bus_stops_style")
-          rule2 = ET.SubElement(style_stop, "Rule")
-          ET.SubElement(rule2, "MarkersSymbolizer", **{
-              "allow-overlap": "true",
-              "fill": "#FFFFFF",
-              "stroke": "#D32F2F",
-              "stroke-width": "1.5",
-              "width": "8",
-              "height": "8",
-          })
-          root.insert(1, style_stop)
+          new_src = src[:map_open_end] + styles + src[map_open_end:map_close] + layers + src[map_close:]
 
-          # ---------- 图层（追加到末尾 → 渲染在最上层） ----------
-          layer_line = ET.SubElement(parent, "Layer",
-              name="bus_lines",
-              srs="+proj=longlat +datum=WGS84 +no_defs")
-          ET.SubElement(layer_line, "StyleName").text = "bus_lines_style"
-          ds1 = ET.SubElement(layer_line, "Datasource")
-          ET.SubElement(ds1, "Parameter", name="type").text = "geojson"
-          ET.SubElement(ds1, "Parameter", name="file").text = "tiles_work/bus/bus_lines.geojson"
-          ET.SubElement(ds1, "Parameter", name="layer").text = "OGRGeoJSON"
+          with open(xml_path, "w", encoding="utf-8") as f:
+              f.write(new_src)
 
-          layer_stop = ET.SubElement(parent, "Layer",
-              name="bus_stops",
-              srs="+proj=longlat +datum=WGS84 +no_defs")
-          ET.SubElement(layer_stop, "StyleName").text = "bus_stops_style"
-          ds2 = ET.SubElement(layer_stop, "Datasource")
-          ET.SubElement(ds2, "Parameter", name="type").text = "geojson"
-          ET.SubElement(ds2, "Parameter", name="file").text = "tiles_work/bus/bus_stops.geojson"
-          ET.SubElement(ds2, "Parameter", name="layer").text = "OGRGeoJSON"
-
-          tree.write(xml_path, encoding="utf-8", xml_declaration=True)
-          print("Injected bus layers into mapnik.xml")
+          print("Injected bus layers into mapnik.xml (string-based)")
           PY
 
       # ============ 清空旧瓦片 ============
