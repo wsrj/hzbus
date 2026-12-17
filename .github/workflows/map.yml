@@ -283,11 +283,17 @@ jobs:
               print(f"  {tag}: {n}")
 
           import mapnik
-          fs = mapnik.fonts()
-          print(f"mapnik sees {len(fs)} fonts")
-          for f in sorted(fs)[:30]:
-              print("  ", f)
+          try:
+              fe = mapnik.FontEngine.instance()
+              faces = fe.faces()
+              print(f"mapnik sees {len(faces)} fonts")
+              for f in sorted(faces)[:30]:
+                  print("  ", f)
+          except Exception as e:
+              print("FontEngine introspection failed:", e)
           PY
+          echo "===== fc-list CJK ====="
+          fc-list | grep -i -E "noto.*cjk|noto sans sc|hanazono|dejavu" | head -20 || true
           echo "===== faces referenced in mapnik.xml ====="
           grep -o 'face="[^"]*"' carto/mapnik.xml | sort -u | head -40 || true
 
