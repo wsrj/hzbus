@@ -47,11 +47,15 @@ jobs:
           sudo apt-get install -y -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
             osmium-tool osm2pgsql \
             mapnik-utils libmapnik-dev \
+            fontconfig \
             fonts-noto-cjk fonts-noto fonts-dejavu \
             fonts-noto-color-emoji fonts-hanazono \
             nodejs npm \
             python3-psycopg2 python3-yaml python3-requests \
             gdal-bin libgdal-dev
+
+          # 刷新字体缓存
+          sudo fc-cache -fv
 
           # 可选：若 python3-mapnik 存在则装（26.04 一般没有，不装也不影响）
           sudo apt-get install -y python3-mapnik 2>/dev/null || echo "python3-mapnik not available, will use pip"
@@ -132,16 +136,54 @@ jobs:
           cd carto
           python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
 
+      # ============ 动态探测字体 + 改 TCP + 放大字号 ============
       - name: Force Fonts, Patch TCP & Enlarge Text Globally
         run: |
           cd carto
           python3 - <<'PY'
-          import re, os
+          import re, os, subprocess
 
-          fonts_mss = """@book-fonts:    "Noto Sans CJK SC Regular", "Noto Sans Regular", "Noto Sans CJK JP Regular";
-          @bold-fonts:    "Noto Sans CJK SC Bold", "Noto Sans Bold", "Noto Sans CJK JP Bold", @book-fonts;
-          @oblique-fonts: "Noto Sans CJK SC Regular", "Noto Sans Italic", @book-fonts;
-          """
+          # 动态探测实际可用的 CJK 字体族名
+          out = subprocess.check_output(["fc-list", ":", "family"], text=True, errors="ignore")
+          families = set()
+          for line in out.splitlines():
+              for fam in line.split(","):
+                  fam = fam.strip()
+                  if fam:
+                      families.add(fam)
+
+          def pick(candidates, fallback):
+              for c in candidates:
+                  if c in families:
+                      return c
+              return fallback
+
+          sc_regular = pick([
+              "Noto Sans CJK SC",
+              "Noto Sans CJK SC Regular",
+              "Noto Sans SC",
+              "Noto Sans CJK JP",
+          ], "DejaVu Sans")
+
+          sc_bold = pick([
+              "Noto Sans CJK SC Bold",
+              "Noto Sans CJK SC",
+              "Noto Sans SC",
+              "Noto Sans CJK JP",
+          ], sc_regular)
+
+          sc_italic = pick([
+              "Noto Sans CJK SC",
+              "Noto Sans SC",
+              "Noto Sans CJK JP",
+          ], sc_regular)
+
+          print("Picked fonts:", sc_regular, "/", sc_bold, "/", sc_italic)
+
+          fonts_mss = f'''@book-fonts:    "{sc_regular}", "Noto Sans Regular", "DejaVu Sans Book";
+          @bold-fonts:    "{sc_bold}", "Noto Sans Bold", "DejaVu Sans Bold", @book-fonts;
+          @oblique-fonts: "{sc_italic}", "Noto Sans Italic", "DejaVu Sans Oblique", @book-fonts;
+          '''
           with open("style/fonts.mss", "w") as f:
               f.write(fonts_mss)
 
@@ -189,8 +231,8 @@ jobs:
           carto -a "3.0.22" project.mml > mapnik.xml
           ls -lh mapnik.xml
 
-      # ============ 调试：确认 XML 顶层结构 ============
-      - name: Inspect mapnik.xml structure
+      # ============ 调试：确认 XML 结构 + 字体 ============
+      - name: Inspect mapnik.xml structure and fonts
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
@@ -202,7 +244,15 @@ jobs:
           c = Counter(ch.tag for ch in root)
           for tag, n in c.most_common():
               print(f"  {tag}: {n}")
+
+          import mapnik
+          fs = mapnik.fonts()
+          print(f"mapnik sees {len(fs)} fonts")
+          for f in sorted(fs)[:30]:
+              print("  ", f)
           PY
+          echo "===== faces referenced in mapnik.xml ====="
+          grep -o 'face="[^"]*"' carto/mapnik.xml | sort -u | head -40 || true
 
       # ============ 抓取公交数据并转 GeoJSON ============
       - name: Fetch bus data (Overpass) -> GeoJSON
@@ -373,6 +423,14 @@ jobs:
           python3 - <<'PY'
           import os, math, time
           import mapnik
+
+          # 显式注册字体目录，防止 mapnik 扫不到
+          for d in ["/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.fonts")]:
+              if os.path.isdir(d):
+                  try:
+                      mapnik.register_fonts(d, recurse=True)
+                  except Exception:
+                      pass
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
           MIN_Z = int(os.environ.get("MIN_Z", "14"))
