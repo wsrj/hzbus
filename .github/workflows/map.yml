@@ -154,14 +154,24 @@ jobs:
             -S carto/openstreetmap-carto-flex.lua \
             street.osm.pbf
 
+      # ============ 安装 SQL 函数（含 line-widths.sql） ============
       - name: Install SQL functions, indexes, common-values
         env:
           PGPASSWORD: postgres
         run: |
           cd carto
-          psql -h localhost -U postgres -d gis -f functions.sql
-          psql -h localhost -U postgres -d gis -f common-values.sql
-          psql -h localhost -U postgres -d gis -f indexes.sql
+          set -e
+          echo "===== functions.sql ====="
+          psql -h localhost -U postgres -d gis -v ON_ERROR_STOP=1 -f functions.sql
+          echo "===== line-widths.sql ====="
+          psql -h localhost -U postgres -d gis -v ON_ERROR_STOP=1 -f line-widths.sql
+          echo "===== common-values.sql ====="
+          psql -h localhost -U postgres -d gis -v ON_ERROR_STOP=1 -f common-values.sql
+          echo "===== indexes.sql ====="
+          psql -h localhost -U postgres -d gis -v ON_ERROR_STOP=1 -f indexes.sql
+          echo "===== verify ====="
+          psql -h localhost -U postgres -d gis -c "\df carto_line_widths"
+          psql -h localhost -U postgres -d gis -c "\d carto_line_widths_data" | head -20
 
       - name: Download external shapefiles (best effort)
         env:
