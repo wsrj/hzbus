@@ -402,11 +402,11 @@ jobs:
           print(f"bus lines: {len(line_features)}, bus stops: {len(stop_features)}")
           PY
 
-      # ============ 字符串拼接注入公交图层（不依赖 XML 结构） ============
+      # ============ 注入公交图层（绝对路径） ============
       - name: Inject bus layers into mapnik.xml
         run: |
           python3 - <<'PY'
-          import re
+          import os, re
 
           xml_path = "carto/mapnik.xml"
           with open(xml_path, "r", encoding="utf-8") as f:
@@ -423,7 +423,16 @@ jobs:
           if map_close == -1:
               raise SystemExit("No </Map> tag found")
 
-          # 3) Style 片段（必须在 Layer 之前定义；插在 <Map> 之后最前）
+          # 3) 用绝对路径，避免 mapnik 按 mapnik.xml 目录拼接相对路径
+          bus_dir = os.path.abspath("tiles_work/bus")
+          lines_file = os.path.join(bus_dir, "bus_lines.geojson")
+          stops_file = os.path.join(bus_dir, "bus_stops.geojson")
+          print("lines:", lines_file, "exists:", os.path.exists(lines_file))
+          print("stops:", stops_file, "exists:", os.path.exists(stops_file))
+          assert os.path.exists(lines_file), f"missing {lines_file}"
+          assert os.path.exists(stops_file), f"missing {stops_file}"
+
+          # 4) Style 片段（必须在 Layer 之前定义；插在 <Map> 之后最前）
           styles = """
           <Style name="bus_lines_style">
             <Rule>
@@ -437,13 +446,13 @@ jobs:
           </Style>
           """
 
-          # 4) Layer 片段（追加到 </Map> 前，渲染在最上层）
-          layers = """
+          # 5) Layer 片段（追加到 </Map> 前，渲染在最上层）
+          layers = f"""
           <Layer name="bus_lines" srs="+proj=longlat +datum=WGS84 +no_defs">
             <StyleName>bus_lines_style</StyleName>
             <Datasource>
               <Parameter name="type">geojson</Parameter>
-              <Parameter name="file">tiles_work/bus/bus_lines.geojson</Parameter>
+              <Parameter name="file">{lines_file}</Parameter>
               <Parameter name="layer">OGRGeoJSON</Parameter>
             </Datasource>
           </Layer>
@@ -451,7 +460,7 @@ jobs:
             <StyleName>bus_stops_style</StyleName>
             <Datasource>
               <Parameter name="type">geojson</Parameter>
-              <Parameter name="file">tiles_work/bus/bus_stops.geojson</Parameter>
+              <Parameter name="file">{stops_file}</Parameter>
               <Parameter name="layer">OGRGeoJSON</Parameter>
             </Datasource>
           </Layer>
@@ -462,7 +471,7 @@ jobs:
           with open(xml_path, "w", encoding="utf-8") as f:
               f.write(new_src)
 
-          print("Injected bus layers into mapnik.xml (string-based)")
+          print("Injected bus layers into mapnik.xml (absolute paths)")
           PY
 
       # ============ 清空旧瓦片 ============
