@@ -41,28 +41,54 @@ jobs:
           CREATE EXTENSION IF NOT EXISTS hstore;
           SQL
 
-      - name: Inspect functions.sql and repo
+      # ============ 1. 定位 carto_line_widths 来源 ============
+      - name: Locate carto_line_widths
         run: |
           cd carto
-          echo "===== files ====="
-          ls -la *.sql
+          echo "===== grep recursive: files containing carto_line_widths ====="
+          grep -rln "carto_line_widths" . 2>/dev/null | grep -v ".git" || true
+
+          echo "===== all .sql files ====="
+          find . -name "*.sql" 2>/dev/null
+
+          echo "===== all .yaml/.yml files ====="
+          find . -name "*.yaml" -o -name "*.yml" 2>/dev/null | grep -v ".git"
+
+          echo "===== scripts dir ====="
+          ls -la scripts/ 2>/dev/null || true
+
+          echo "===== grep carto_line_widths in scripts ====="
+          grep -rn "carto_line_widths" scripts/ 2>/dev/null | head -20 || true
+
+          echo "===== grep line-widths anywhere ====="
+          grep -rn "line-widths\|line_widths" . 2>/dev/null | grep -v ".git/" | head -30 || true
+
+          echo "===== find width-related files ====="
+          find . -iname "*width*" 2>/dev/null | grep -v ".git/" | head -30 || true
+
+      # ============ 2. 检查 functions.sql 与 lua ============
+      - name: Inspect functions.sql and flex lua
+        run: |
+          cd carto
+          echo "===== files in root ====="
+          ls -la *.sql 2>/dev/null || true
+
           echo "===== head functions.sql ====="
           head -40 functions.sql
+
           echo "===== grep \\i includes in functions.sql ====="
           grep -n '^\\i' functions.sql || true
-          echo "===== grep carto_line_widths in all files ====="
-          grep -rn "carto_line_widths" . 2>/dev/null | head -40 || true
-          echo "===== grep carto_path_type ====="
-          grep -rn "carto_path_type" . 2>/dev/null | head -20 || true
-          echo "===== grep line_widths / line-widths ====="
-          grep -rn "line_widths\|line-widths\|lineWidth" . 2>/dev/null | grep -v ".git/" | head -30 || true
-          echo "===== find line-width related files ====="
-          find . -iname "*line*width*" -o -iname "*width*line*" 2>/dev/null | head -20 || true
-          echo "===== ls scripts ====="
-          ls -la scripts/ 2>/dev/null || true
-          echo "===== ls *.py *.yaml *.yml ====="
-          ls -la *.py *.yaml *.yml 2>/dev/null || true
 
+          echo "===== grep CREATE FUNCTION in functions.sql ====="
+          grep -n "CREATE.*FUNCTION" functions.sql || true
+
+          echo "===== grep CREATE FUNCTION in flex lua ====="
+          grep -n "CREATE.*FUNCTION\|carto_line_widths" openstreetmap-carto-flex.lua 2>/dev/null | head -30 || true
+
+          echo "===== grep sql references in flex lua ====="
+          grep -n "\.sql\|sql_file\|execute" openstreetmap-carto-flex.lua 2>/dev/null | head -20 || true
+
+      # ============ 3. 执行 functions.sql 并列出函数 ============
       - name: Try execute functions.sql (ON_ERROR_STOP)
         env:
           PGPASSWORD: postgres
@@ -77,18 +103,21 @@ jobs:
           psql -h localhost -U postgres -d gis -c "\df carto_*" 2>&1 || true
           psql -h localhost -U postgres -d gis -c "\df public.carto_line_widths" 2>&1 || true
 
-      - name: Check flex lua for carto_line_widths
-        run: |
-          cd carto
-          echo "===== grep in lua ====="
-          grep -n "carto_line_widths\|CREATE FUNCTION\|CREATE OR REPLACE FUNCTION" openstreetmap-carto-flex.lua 2>/dev/null | head -40 || true
-          echo "===== head lua ====="
-          head -30 openstreetmap-carto-flex.lua 2>/dev/null || true
-
+      # ============ 4. 检查 project.mml 引用 ============
       - name: Check project.mml references
         run: |
           cd carto
           echo "===== grep carto_line_widths in project.mml ====="
           grep -n "carto_line_widths" project.mml | head -10 || true
+
           echo "===== grep line-widths in project.mml ====="
           grep -n "line-widths\|line_widths" project.mml | head -10 || true
+
+      # ============ 5. 若有 line-widths 相关 SQL/yaml，打印内容 ============
+      - name: Dump line-widths related files if exist
+        run: |
+          cd carto
+          for f in $(find . -iname "*line*width*" 2>/dev/null | grep -v ".git/"); do
+            echo "===== FILE: $f ====="
+            head -80 "$f" 2>/dev/null || true
+          done
