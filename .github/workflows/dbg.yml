@@ -1,0 +1,70 @@
+name: debug-carto-sql
+
+on:
+  workflow_dispatch:
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:15-3.3
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gis
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Install psql client + osm2pgsql
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client osm2pgsql
+
+      - name: Clone openstreetmap-carto
+        run: |
+          git clone --depth 1 https://github.com/gravitystorm/openstreetmap-carto.git carto
+          cd carto
+          git log -1 --oneline
+
+      - name: Init PostGIS
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d gis <<'SQL'
+          CREATE EXTENSION IF NOT EXISTS postgis;
+          CREATE EXTENSION IF NOT EXISTS hstore;
+          SQL
+
+      - name: Inspect functions.sql
+        run: |
+          cd carto
+          echo "===== files ====="
+          ls -la *.sql
+          echo "===== grep carto_line_widths ====="
+          grep -rn "carto_line_widths" . | head -30 || true
+          echo "===== grep carto_path_type ====="
+          grep -rn "carto_path_type" . | head -20 || true
+          echo "===== head functions.sql ====="
+          head -40 functions.sql
+          echo "===== grep \\i includes in functions.sql ====="
+          grep -n '^\\i' functions.sql || true
+
+      - name: Try execute functions.sql (ON_ERROR_STOP)
+        env:
+          PGPASSWORD: postgres
+        run: |
+          cd carto
+          psql -h localhost -U postgres -d gis -v ON_ERROR_STOP=1 -f functions.sql 2>&1 || true
+
+      - name: List created functions
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d gis -c "\df carto_*" 2>&1 || true
+          psql -h localhost -U postgres -d gis -c "\df public.carto_line_widths" 2>&1 || true
