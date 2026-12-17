@@ -69,12 +69,49 @@ jobs:
 
       - name: Clone openstreetmap-carto
         run: |
-          git clone --depth 1 https://github.com/gravitystorm/openstreetmap-carto.git carto
+          set -euo pipefail
+          for i in 1 2 3 4 5; do
+            echo "Clone attempt $i/5 ..."
+            if git clone --depth 1 https://github.com/gravitystorm/openstreetmap-carto.git carto; then
+              echo "Clone OK"
+              break
+            fi
+            if [ "$i" -eq 5 ]; then
+              echo "Clone failed after 5 attempts"
+              exit 1
+            fi
+            rm -rf carto
+            sleep 10
+          done
 
       - name: Download Geofabrik extract
         run: |
-          curl -L -o guangdong.osm.pbf \
-            https://download.geofabrik.de/asia/china/guangdong-latest.osm.pbf
+          set -euo pipefail
+          URL="https://download.geofabrik.de/asia/china/guangdong-latest.osm.pbf"
+          OUT="guangdong.osm.pbf"
+
+          for i in 1 2 3 4 5 6; do
+            echo "Attempt $i/6 ..."
+            if curl -L --fail --show-error \
+              --connect-timeout 30 \
+              --max-time 1800 \
+              --retry 3 \
+              --retry-delay 5 \
+              --retry-all-errors \
+              -o "$OUT" "$URL"; then
+              echo "Download OK"
+              break
+            fi
+            if [ "$i" -eq 6 ]; then
+              echo "Download failed after 6 attempts"
+              exit 1
+            fi
+            echo "Attempt $i failed, retrying in 15s ..."
+            sleep 15
+          done
+
+          ls -lh "$OUT"
+          test -s "$OUT"
 
       - name: Extract street bbox (Expanded)
         run: |
@@ -254,12 +291,12 @@ jobs:
           echo "===== faces referenced in mapnik.xml ====="
           grep -o 'face="[^"]*"' carto/mapnik.xml | sort -u | head -40 || true
 
-      # ============ 抓取公交数据并转 GeoJSON ============
+      # ============ 抓取公交数据并转 GeoJSON（带重试） ============
       - name: Fetch bus data (Overpass) -> GeoJSON
         run: |
           mkdir -p tiles_work/bus
           python3 - <<'PY'
-          import json, requests, sys
+          import json, requests, sys, time
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
           bbox = f"{S},{W},{N},{E}"
@@ -283,14 +320,18 @@ jobs:
           ]
           data = None
           for ep in endpoints:
-              try:
-                  r = requests.post(ep, data={"data": q}, timeout=180)
-                  r.raise_for_status()
-                  data = r.json()
-                  print(f"Overpass OK via {ep}, elements={len(data.get('elements',[]))}")
+              for attempt in range(1, 4):
+                  try:
+                      r = requests.post(ep, data={"data": q}, timeout=180)
+                      r.raise_for_status()
+                      data = r.json()
+                      print(f"Overpass OK via {ep} (attempt {attempt}), elements={len(data.get('elements',[]))}")
+                      break
+                  except Exception as e:
+                      print(f"Overpass fail {ep} attempt {attempt}: {e}", file=sys.stderr)
+                      time.sleep(5)
+              if data is not None:
                   break
-              except Exception as e:
-                  print(f"Overpass fail {ep}: {e}", file=sys.stderr)
           if data is None:
               print("WARNING: no bus data, continuing with empty set")
               data = {"elements": []}
