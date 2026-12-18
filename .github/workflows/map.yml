@@ -491,8 +491,8 @@ jobs:
       # ============ 按 z/x/y 渲染瓦片 ============
       - name: Render tiles z/x/y
         env:
-          MIN_Z: ${{ github.event.inputs.min_zoom || '14' }}
-          MAX_Z: ${{ github.event.inputs.max_zoom || '17' }}
+          MIN_Z: ${{ github.event.inputs.min_zoom || '15' }}
+          MAX_Z: ${{ github.event.inputs.max_zoom || '18' }}
         run: |
           python3 - <<'PY'
           import os, math, time
@@ -502,8 +502,8 @@ jobs:
           # 手动 register_fonts 在部分版本会重置字体表导致默认字体丢失 → 方块。
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
-          MIN_Z = int(os.environ.get("MIN_Z", "14"))
-          MAX_Z = int(os.environ.get("MAX_Z", "17"))
+          MIN_Z = int(os.environ.get("MIN_Z", "15"))
+          MAX_Z = int(os.environ.get("MAX_Z", "18"))
 
           WORLD = 20037508.342789244
           TILE = 256
