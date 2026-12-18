@@ -1,0 +1,160 @@
+name: debug-fonts
+
+on:
+  workflow_dispatch:
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install font packages + mapnik
+        run: |
+          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list 2>/dev/null || true
+
+          sudo apt-get update -o Acquire::http::Timeout=15 -o Acquire::Retries=3
+          sudo apt-get install -y -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
+            fontconfig libmapnik-dev mapnik-utils \
+            fonts-noto-cjk fonts-noto fonts-dejavu \
+            fonts-noto-color-emoji fonts-hanazono \
+            fonts-wqy-microhei fonts-wqy-zenhei
+
+          sudo fc-cache -fv
+
+          python3 -m pip install --upgrade pip
+          python3 -m pip install mapnik || python3 -m pip install --no-binary :all: mapnik
+
+      - name: fc-list families (CJK related)
+        run: |
+          echo "===== fc-list : family (CJK/Noto/WQY/Hanazono) ====="
+          fc-list : family | grep -i -E "cjk|noto|wqy|wenquanyi|hanazono|dejavu" | sort -u | head -60
+
+      - name: fc-list files (which file backs each family)
+        run: |
+          echo "===== fc-list : file family (CJK related) ====="
+          fc-list : file family | grep -i -E "cjk|noto|wqy|wenquanyi|hanazono" | sort -u | head -60
+
+      - name: mapnik FontEngine faces
+        run: |
+          python3 - <<'PY'
+          import mapnik, os
+
+          # 显式注册字体目录
+          for d in [
+              "/usr/share/fonts",
+              "/usr/local/share/fonts",
+              "/usr/share/fonts/opentype/noto",
+              "/usr/share/fonts/truetype",
+              "/usr/share/fonts/truetype/wqy",
+              os.path.expanduser("~/.fonts"),
+          ]:
+              if os.path.isdir(d):
+                  try:
+                      mapnik.register_fonts(d, recurse=True)
+                      print("registered:", d)
+                  except Exception as e:
+                      print("register failed:", d, e)
+
+          try:
+              fe = mapnik.FontEngine.instance()
+              faces = fe.faces()
+              print(f"\nTOTAL FACES: {len(faces)}")
+              print("===== ALL FACES =====")
+              for f in sorted(faces):
+                  print("  ", repr(f))
+
+              print("\n===== CJK/Noto/WQY/Hanazono faces =====")
+              for f in sorted(faces):
+                  if any(k.lower() in f.lower() for k in ["cjk", "noto", "wqy", "wenquanyi", "hanazono"]):
+                      print("  ", repr(f))
+          except Exception as e:
+              print("FontEngine introspection failed:", e)
+          PY
+
+      - name: Test render with mapnik face names
+        run: |
+          python3 - <<'PY'
+          import mapnik, os
+
+          for d in ["/usr/share/fonts", "/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/wqy"]:
+              if os.path.isdir(d):
+                  try:
+                      mapnik.register_fonts(d, recurse=True)
+                  except Exception:
+                      pass
+
+          faces = set(mapnik.FontEngine.instance().faces())
+
+          # 测试候选字体名，看哪个在 mapnik 里存在
+          candidates = [
+              "Noto Sans CJK SC",
+              "Noto Sans CJK SC Regular",
+              "Noto Sans CJK SC Bold",
+              "Noto Sans SC",
+              "Noto Sans SC Regular",
+              "Noto Sans CJK JP",
+              "Noto Sans CJK JP Regular",
+              "WenQuanYi Micro Hei",
+              "WenQuanYi Zen Hei",
+              "Noto Sans Regular",
+              "DejaVu Sans Book",
+          ]
+          print("===== candidate availability in mapnik =====")
+          for c in candidates:
+              print(f"  {c!r}: {'YES' if c in faces else 'no'}")
+
+          # 用第一个存在的 CJK 字体做最小渲染测试
+          chosen = None
+          for c in candidates:
+              if c in faces and ("CJK" in c or "WQY" in c or "WenQuanYi" in c or "Noto Sans SC" in c):
+                  chosen = c
+                  break
+          print("\nChosen CJK face:", chosen)
+
+          if chosen:
+              xml = f'''<?xml version="1.0" encoding="utf-8"?>
+          <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
+            <Style name="s">
+              <Rule>
+                <TextSymbolizer face="{chosen}" size="24" fill="black" allow-overlap="true">测试中文 ABC</TextSymbolizer>
+              </Rule>
+            </Style>
+            <Layer name="l" srs="+proj=longlat +datum=WGS84 +no_defs">
+              <StyleName>s</StyleName>
+              <Datasource>
+                <Parameter name="type">geojson</Parameter>
+                <Parameter name="file">/tmp/test.geojson</Parameter>
+              </Datasource>
+            </Layer>
+          </Map>'''
+              with open("/tmp/test.geojson", "w") as f:
+                  f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
+              with open("/tmp/test.xml", "w") as f:
+                  f.write(xml)
+
+              m = mapnik.Map(256, 256)
+              mapnik.load_map(m, "/tmp/test.xml")
+              m.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
+              mapnik.render_to_file(m, "/tmp/test.png")
+              print("Rendered /tmp/test.png")
+              print("PNG size:", os.path.getsize("/tmp/test.png"), "bytes")
+              # 简单检查：如果 PNG 几乎全白（文字没画出来），可能字体无效
+              try:
+                  from PIL import Image
+                  im = Image.open("/tmp/test.png").convert("L")
+                  hist = im.histogram()
+                  dark = sum(hist[:100])
+                  print("Dark pixels:", dark, "(>0 说明文字渲染出来了)")
+              except Exception as e:
+                  print("PIL check skipped:", e)
+          else:
+              print("No CJK face found in mapnik! 需要安装 wqy 或 otf 字体")
+          PY
+
+      - name: Upload test render
+        uses: actions/upload-artifact@v4
+        with:
+          name: font-test-render
+          path: /tmp/test.png
+          if-no-files-found: ignore
