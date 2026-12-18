@@ -5,10 +5,10 @@ on:
     inputs:
       min_zoom:
         description: "最小 zoom"
-        default: "14"
+        default: "15"
       max_zoom:
         description: "最大 zoom"
-        default: "17"
+        default: "18"
 
 jobs:
   build:
@@ -184,7 +184,7 @@ jobs:
           cd carto
           python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
 
-      # ============ 动态探测字体 + 改 TCP（不放大字号） ============
+      # ============ 动态探测字体 + 改 TCP（方案1：FontSet 只放 CJK 字体） ============
       - name: Force Fonts & Patch TCP
         run: |
           cd carto
@@ -231,10 +231,12 @@ jobs:
 
           print("Picked fonts:", sc_regular, "/", sc_bold, "/", sc_italic)
 
-          fonts_mss = f'''@book-fonts:    "{sc_regular}", "Noto Sans Regular", "DejaVu Sans Book";
-          @bold-fonts:    "{sc_bold}", "Noto Sans Bold", "DejaVu Sans Bold", @book-fonts;
-          @oblique-fonts: "{sc_italic}", "Noto Sans Italic", "DejaVu Sans Oblique", @book-fonts;
-          '''
+          # 方案1：FontSet 只放 CJK 字体，不 fallback 到无中文字体
+          # （mapnik FontSet fallback 对 .ttc 多 face 检测有 bug，会误判无中文字形 → 方块）
+          fonts_mss = f'''@book-fonts:    "{sc_regular}";
+@bold-fonts:    "{sc_bold}", "{sc_regular}";
+@oblique-fonts: "{sc_regular}";
+'''
           with open("style/fonts.mss", "w") as f:
               f.write(fonts_mss)
 
@@ -255,7 +257,7 @@ jobs:
           with open("project.mml", "w") as f:
               f.write(src)
 
-          print("Patched fonts.mss and project.mml (no text-size enlargement)")
+          print("Patched fonts.mss (CJK only, no fallback) and project.mml")
           PY
 
       - name: Build mapnik.xml
@@ -277,11 +279,9 @@ jobs:
           c = Counter(ch.tag for ch in root)
           for tag, n in c.most_common():
               print(f"  {tag}: {n}")
-          # 打印 FontSet 内容
           for el in root:
               if el.tag.split('}')[-1] == "FontSet":
                   print("FONTSET:", el.attrib, [ch.attrib for ch in el])
-          # 打印前几个 TextSymbolizer
           count = 0
           for el in root.iter():
               if el.tag.split('}')[-1] == "TextSymbolizer":
@@ -498,10 +498,8 @@ jobs:
           import os, math, time
           import mapnik
 
-          # 注意：不调用 mapnik.register_fonts()！
-          # mapnik 默认扫描系统字体目录（/usr/share/fonts 等）；
-          # 手动 register_fonts 在部分版本会重置字体表，导致默认字体丢失 → 方块。
-          # 原工作流未调用 register_fonts 时字体正常，所以这里保持不调用。
+          # 不调用 mapnik.register_fonts()：mapnik 默认扫描系统字体目录；
+          # 手动 register_fonts 在部分版本会重置字体表导致默认字体丢失 → 方块。
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
           MIN_Z = int(os.environ.get("MIN_Z", "14"))
