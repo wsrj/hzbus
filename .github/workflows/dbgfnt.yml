@@ -25,70 +25,53 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install mapnik || python3 -m pip install --no-binary :all: mapnik
 
-      - name: fc-list families (CJK related)
+      - name: fc-scan face names in .ttc
         run: |
-          echo "===== fc-list : family (CJK/Noto/WQY/Hanazono) ====="
-          fc-list : family | grep -i -E "cjk|noto|wqy|wenquanyi|hanazono|dejavu" | sort -u | head -60
+          echo "===== NotoSansCJK-Regular.ttc ====="
+          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
+            /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc | head -20 || true
+          echo "===== wqy-microhei.ttc ====="
+          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
+            /usr/share/fonts/truetype/wqy/wqy-microhei.ttc | head -20 || true
+          echo "===== wqy-zenhei.ttc ====="
+          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
+            /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc | head -20 || true
 
-      - name: fc-list files (which file backs each family)
-        run: |
-          echo "===== fc-list : file family (CJK related) ====="
-          fc-list : file family | grep -i -E "cjk|noto|wqy|wenquanyi|hanazono" | sort -u | head -60
-
-      - name: Test render with candidate faces
+      - name: Test render with face-name (correct syntax)
         run: |
           python3 - <<'PY'
-          import mapnik, os, subprocess
+          import mapnik, os
 
-          # 注册字体目录
-          for d in [
-              "/usr/share/fonts",
-              "/usr/local/share/fonts",
-              "/usr/share/fonts/opentype/noto",
-              "/usr/share/fonts/truetype",
-              "/usr/share/fonts/truetype/wqy",
-              os.path.expanduser("~/.fonts"),
-          ]:
+          for d in ["/usr/share/fonts", "/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/wqy"]:
               if os.path.isdir(d):
                   try:
                       mapnik.register_fonts(d, recurse=True)
-                      print("registered:", d)
                   except Exception as e:
                       print("register failed:", d, e)
-
-          # 从 fc-list 拿所有候选字体族名
-          out = subprocess.check_output(["fc-list", ":", "family"], text=True, errors="ignore")
-          families = set()
-          for line in out.splitlines():
-              for fam in line.split(","):
-                  fam = fam.strip()
-                  if fam:
-                      families.add(fam)
-
-          # 构造候选：CJK 相关族名 + 常见后缀变体
-          candidates = []
-          for fam in sorted(families):
-              if any(k.lower() in fam.lower() for k in ["cjk", "noto", "wqy", "wenquanyi", "hanazono"]):
-                  candidates.append(fam)
-                  candidates.append(fam + " Regular")
-                  candidates.append(fam + " Bold")
-          # 去重保序
-          seen = set()
-          candidates = [c for c in candidates if not (c in seen or seen.add(c))]
-          print(f"\nCandidates from fc-list: {len(candidates)}")
-          for c in candidates:
-              print("  ", repr(c))
 
           test_geojson = "/tmp/test.geojson"
           with open(test_geojson, "w") as f:
               f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
+
+          candidates = [
+              "Noto Sans CJK SC",
+              "Noto Sans CJK SC Regular",
+              "Noto Sans CJK SC Bold",
+              "NotoSansCJKsc-Regular",
+              "NotoSansCJKsc-Bold",
+              "Noto Sans CJK JP",
+              "Noto Sans CJK JP Regular",
+              "WenQuanYi Micro Hei",
+              "WenQuanYi Zen Hei",
+              "DejaVu Sans Book",
+          ]
 
           def try_render(face):
               xml = f'''<?xml version="1.0" encoding="utf-8"?>
           <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
             <Style name="s">
               <Rule>
-                <TextSymbolizer face="{face}" size="24" fill="black" allow-overlap="true">测试中文 ABC</TextSymbolizer>
+                <TextSymbolizer face-name="{face}" size="24" fill="black" allow-overlap="true">测试中文 ABC</TextSymbolizer>
               </Rule>
             </Style>
             <Layer name="l" srs="+proj=longlat +datum=WGS84 +no_defs">
@@ -109,53 +92,31 @@ jobs:
                   m.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
                   mapnik.render_to_file(m, png_path)
               except Exception as e:
-                  return None, str(e)
-              # 检查暗像素（文字是否渲染出来）
+                  return None, repr(e)
               try:
                   from PIL import Image
                   im = Image.open(png_path).convert("L")
                   dark = sum(im.histogram()[:100])
                   return dark, None
               except Exception as e:
-                  return -1, str(e)
+                  return -1, repr(e)
 
-          results = []
           for face in candidates:
               dark, err = try_render(face)
               if err:
-                  print(f"  {face!r}: ERROR {err[:80]}")
+                  print(f"RESULT face={face!r} ERROR={err}")
               else:
-                  print(f"  {face!r}: dark_pixels={dark}")
-                  results.append((dark, face))
-
-          print("\n===== RESULTS (sorted by dark pixels, >0 = 能渲染中文) =====")
-          for dark, face in sorted(results, key=lambda x: -(x[0] if x[0] is not None else -1)):
-              print(f"  dark={dark:>6}  face={face!r}")
-
-          if results:
-              best_dark, best_face = max(results, key=lambda x: x[0] if x[0] is not None else -1)
-              print(f"\nBEST FACE: {best_face!r} (dark_pixels={best_dark})")
-          else:
-              print("\nNo face rendered successfully")
-
-          # 额外：尝试直接 register_font_file 指定 .ttc/.otf，看能否绕过 face 名问题
-          print("\n===== Try register specific font files =====")
-          font_files = subprocess.check_output(
-              ["fc-list", ":", "file"], text=True, errors="ignore"
-          ).splitlines()
-          cjk_files = [f.strip() for f in font_files if any(k in f for k in ["NotoSansCJK", "NotoSansSC", "wqy", "WenQuanYi"])]
-          for ff in cjk_files[:10]:
-              print("  file:", ff)
-              try:
-                  mapnik.register_font_file(ff)
-                  print("    register_font_file OK")
-              except Exception as e:
-                  print("    register_font_file failed:", e)
+                  print(f"RESULT face={face!r} dark_pixels={dark}")
+                  if dark > 0:
+                      # 复制该测试图到 artifact 路径
+                      import shutil
+                      safe = face.replace(" ", "_").replace("/", "_")
+                      shutil.copy("/tmp/test.png", f"/tmp/ok_{safe}.png")
           PY
 
-      - name: Upload test render
+      - name: Upload test renders
         uses: actions/upload-artifact@v4
         with:
-          name: font-test-render
-          path: /tmp/test.png
+          name: font-test-renders
+          path: /tmp/ok_*.png
           if-no-files-found: ignore
