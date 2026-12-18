@@ -232,11 +232,12 @@ jobs:
           print("Picked fonts:", sc_regular, "/", sc_bold, "/", sc_italic)
 
           # 方案1：FontSet 只放 CJK 字体，不 fallback 到无中文字体
-          # （mapnik FontSet fallback 对 .ttc 多 face 检测有 bug，会误判无中文字形 → 方块）
-          fonts_mss = f'''@book-fonts:    "{sc_regular}";
-@bold-fonts:    "{sc_bold}", "{sc_regular}";
-@oblique-fonts: "{sc_regular}";
-'''
+          # 用显式 \n 拼接，避免三引号多行字符串的缩进问题
+          fonts_mss = (
+              f'@book-fonts:    "{sc_regular}";\n'
+              f'@bold-fonts:    "{sc_bold}", "{sc_regular}";\n'
+              f'@oblique-fonts: "{sc_regular}";\n'
+          )
           with open("style/fonts.mss", "w") as f:
               f.write(fonts_mss)
 
