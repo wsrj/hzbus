@@ -35,12 +35,12 @@ jobs:
           echo "===== fc-list : file family (CJK related) ====="
           fc-list : file family | grep -i -E "cjk|noto|wqy|wenquanyi|hanazono" | sort -u | head -60
 
-      - name: mapnik FontEngine faces
+      - name: Test render with candidate faces
         run: |
           python3 - <<'PY'
-          import mapnik, os
+          import mapnik, os, subprocess
 
-          # 显式注册字体目录
+          # 注册字体目录
           for d in [
               "/usr/share/fonts",
               "/usr/local/share/fonts",
@@ -56,100 +56,101 @@ jobs:
                   except Exception as e:
                       print("register failed:", d, e)
 
-          try:
-              fe = mapnik.FontEngine.instance()
-              faces = fe.faces()
-              print(f"\nTOTAL FACES: {len(faces)}")
-              print("===== ALL FACES =====")
-              for f in sorted(faces):
-                  print("  ", repr(f))
+          # 从 fc-list 拿所有候选字体族名
+          out = subprocess.check_output(["fc-list", ":", "family"], text=True, errors="ignore")
+          families = set()
+          for line in out.splitlines():
+              for fam in line.split(","):
+                  fam = fam.strip()
+                  if fam:
+                      families.add(fam)
 
-              print("\n===== CJK/Noto/WQY/Hanazono faces =====")
-              for f in sorted(faces):
-                  if any(k.lower() in f.lower() for k in ["cjk", "noto", "wqy", "wenquanyi", "hanazono"]):
-                      print("  ", repr(f))
-          except Exception as e:
-              print("FontEngine introspection failed:", e)
-          PY
-
-      - name: Test render with mapnik face names
-        run: |
-          python3 - <<'PY'
-          import mapnik, os
-
-          for d in ["/usr/share/fonts", "/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/wqy"]:
-              if os.path.isdir(d):
-                  try:
-                      mapnik.register_fonts(d, recurse=True)
-                  except Exception:
-                      pass
-
-          faces = set(mapnik.FontEngine.instance().faces())
-
-          # 测试候选字体名，看哪个在 mapnik 里存在
-          candidates = [
-              "Noto Sans CJK SC",
-              "Noto Sans CJK SC Regular",
-              "Noto Sans CJK SC Bold",
-              "Noto Sans SC",
-              "Noto Sans SC Regular",
-              "Noto Sans CJK JP",
-              "Noto Sans CJK JP Regular",
-              "WenQuanYi Micro Hei",
-              "WenQuanYi Zen Hei",
-              "Noto Sans Regular",
-              "DejaVu Sans Book",
-          ]
-          print("===== candidate availability in mapnik =====")
+          # 构造候选：CJK 相关族名 + 常见后缀变体
+          candidates = []
+          for fam in sorted(families):
+              if any(k.lower() in fam.lower() for k in ["cjk", "noto", "wqy", "wenquanyi", "hanazono"]):
+                  candidates.append(fam)
+                  candidates.append(fam + " Regular")
+                  candidates.append(fam + " Bold")
+          # 去重保序
+          seen = set()
+          candidates = [c for c in candidates if not (c in seen or seen.add(c))]
+          print(f"\nCandidates from fc-list: {len(candidates)}")
           for c in candidates:
-              print(f"  {c!r}: {'YES' if c in faces else 'no'}")
+              print("  ", repr(c))
 
-          # 用第一个存在的 CJK 字体做最小渲染测试
-          chosen = None
-          for c in candidates:
-              if c in faces and ("CJK" in c or "WQY" in c or "WenQuanYi" in c or "Noto Sans SC" in c):
-                  chosen = c
-                  break
-          print("\nChosen CJK face:", chosen)
+          test_geojson = "/tmp/test.geojson"
+          with open(test_geojson, "w") as f:
+              f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
 
-          if chosen:
+          def try_render(face):
               xml = f'''<?xml version="1.0" encoding="utf-8"?>
           <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
             <Style name="s">
               <Rule>
-                <TextSymbolizer face="{chosen}" size="24" fill="black" allow-overlap="true">测试中文 ABC</TextSymbolizer>
+                <TextSymbolizer face="{face}" size="24" fill="black" allow-overlap="true">测试中文 ABC</TextSymbolizer>
               </Rule>
             </Style>
             <Layer name="l" srs="+proj=longlat +datum=WGS84 +no_defs">
               <StyleName>s</StyleName>
               <Datasource>
                 <Parameter name="type">geojson</Parameter>
-                <Parameter name="file">/tmp/test.geojson</Parameter>
+                <Parameter name="file">{test_geojson}</Parameter>
               </Datasource>
             </Layer>
           </Map>'''
-              with open("/tmp/test.geojson", "w") as f:
-                  f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
-              with open("/tmp/test.xml", "w") as f:
+              xml_path = "/tmp/test.xml"
+              png_path = "/tmp/test.png"
+              with open(xml_path, "w") as f:
                   f.write(xml)
-
-              m = mapnik.Map(256, 256)
-              mapnik.load_map(m, "/tmp/test.xml")
-              m.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
-              mapnik.render_to_file(m, "/tmp/test.png")
-              print("Rendered /tmp/test.png")
-              print("PNG size:", os.path.getsize("/tmp/test.png"), "bytes")
-              # 简单检查：如果 PNG 几乎全白（文字没画出来），可能字体无效
+              try:
+                  m = mapnik.Map(256, 256)
+                  mapnik.load_map(m, xml_path)
+                  m.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
+                  mapnik.render_to_file(m, png_path)
+              except Exception as e:
+                  return None, str(e)
+              # 检查暗像素（文字是否渲染出来）
               try:
                   from PIL import Image
-                  im = Image.open("/tmp/test.png").convert("L")
-                  hist = im.histogram()
-                  dark = sum(hist[:100])
-                  print("Dark pixels:", dark, "(>0 说明文字渲染出来了)")
+                  im = Image.open(png_path).convert("L")
+                  dark = sum(im.histogram()[:100])
+                  return dark, None
               except Exception as e:
-                  print("PIL check skipped:", e)
+                  return -1, str(e)
+
+          results = []
+          for face in candidates:
+              dark, err = try_render(face)
+              if err:
+                  print(f"  {face!r}: ERROR {err[:80]}")
+              else:
+                  print(f"  {face!r}: dark_pixels={dark}")
+                  results.append((dark, face))
+
+          print("\n===== RESULTS (sorted by dark pixels, >0 = 能渲染中文) =====")
+          for dark, face in sorted(results, key=lambda x: -(x[0] if x[0] is not None else -1)):
+              print(f"  dark={dark:>6}  face={face!r}")
+
+          if results:
+              best_dark, best_face = max(results, key=lambda x: x[0] if x[0] is not None else -1)
+              print(f"\nBEST FACE: {best_face!r} (dark_pixels={best_dark})")
           else:
-              print("No CJK face found in mapnik! 需要安装 wqy 或 otf 字体")
+              print("\nNo face rendered successfully")
+
+          # 额外：尝试直接 register_font_file 指定 .ttc/.otf，看能否绕过 face 名问题
+          print("\n===== Try register specific font files =====")
+          font_files = subprocess.check_output(
+              ["fc-list", ":", "file"], text=True, errors="ignore"
+          ).splitlines()
+          cjk_files = [f.strip() for f in font_files if any(k in f for k in ["NotoSansCJK", "NotoSansSC", "wqy", "WenQuanYi"])]
+          for ff in cjk_files[:10]:
+              print("  file:", ff)
+              try:
+                  mapnik.register_font_file(ff)
+                  print("    register_font_file OK")
+              except Exception as e:
+                  print("    register_font_file failed:", e)
           PY
 
       - name: Upload test render
