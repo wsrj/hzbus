@@ -25,19 +25,7 @@ jobs:
           python3 -m pip install --upgrade pip
           python3 -m pip install mapnik || python3 -m pip install --no-binary :all: mapnik
 
-      - name: fc-scan face names in .ttc
-        run: |
-          echo "===== NotoSansCJK-Regular.ttc ====="
-          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
-            /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc | head -20 || true
-          echo "===== wqy-microhei.ttc ====="
-          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
-            /usr/share/fonts/truetype/wqy/wqy-microhei.ttc | head -20 || true
-          echo "===== wqy-zenhei.ttc ====="
-          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
-            /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc | head -20 || true
-
-      - name: Test render with face-name (correct syntax)
+      - name: Test render with face-name (using [name] expression)
         run: |
           python3 - <<'PY'
           import mapnik, os
@@ -50,8 +38,8 @@ jobs:
                       print("register failed:", d, e)
 
           test_geojson = "/tmp/test.geojson"
-          with open(test_geojson, "w") as f:
-              f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
+          with open(test_geojson, "w", encoding="utf-8") as f:
+              f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试中文 ABC"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
 
           candidates = [
               "Noto Sans CJK SC",
@@ -72,7 +60,7 @@ jobs:
           <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
             <Style name="s">
               <Rule>
-                <TextSymbolizer face-name="{face}" size="24" fill="black" allow-overlap="true"><![CDATA[测试中文 ABC]]></TextSymbolizer>
+                <TextSymbolizer face-name="{face}" size="24" fill="black" allow-overlap="true">[name]</TextSymbolizer>
               </Rule>
             </Style>
             <Layer name="l" srs="+proj=longlat +datum=WGS84 +no_defs">
@@ -85,7 +73,7 @@ jobs:
           </Map>'''
               xml_path = "/tmp/test.xml"
               png_path = "/tmp/test.png"
-              with open(xml_path, "w") as f:
+              with open(xml_path, "w", encoding="utf-8") as f:
                   f.write(xml)
               try:
                   m = mapnik.Map(256, 256)
@@ -108,15 +96,14 @@ jobs:
                   print(f"RESULT face={face!r} ERROR={err}")
               else:
                   print(f"RESULT face={face!r} dark_pixels={dark}")
-                  if dark > 0:
-                      import shutil
-                      safe = face.replace(" ", "_").replace("/", "_")
-                      shutil.copy("/tmp/test.png", f"/tmp/ok_{safe}.png")
+                  import shutil
+                  safe = face.replace(" ", "_").replace("/", "_")
+                  shutil.copy("/tmp/test.png", f"/tmp/render_{safe}.png")
           PY
 
       - name: Upload test renders
         uses: actions/upload-artifact@v4
         with:
           name: font-test-renders
-          path: /tmp/ok_*.png
+          path: /tmp/render_*.png
           if-no-files-found: ignore
