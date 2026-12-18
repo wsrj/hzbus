@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Install font packages + mapnik
+      - name: Install font packages + mapnik + pillow
         run: |
           sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
           sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list 2>/dev/null || true
@@ -23,13 +23,14 @@ jobs:
           sudo fc-cache -fv
 
           python3 -m pip install --upgrade pip
-          python3 -m pip install mapnik || python3 -m pip install --no-binary :all: mapnik
+          python3 -m pip install mapnik pillow || python3 -m pip install --no-binary :all: mapnik pillow
 
-      - name: Test render with face-name (using [name] expression)
+      - name: Test render with face-name
         run: |
           python3 - <<'PY'
-          import mapnik, os
+          import mapnik, os, shutil
 
+          # 注册字体目录（位置参数，不用 recurse）
           for d in ["/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/wqy"]:
               if os.path.isdir(d):
                   try:
@@ -55,7 +56,7 @@ jobs:
               "DejaVu Sans Book",
           ]
 
-          def try_render(face):
+          for face in candidates:
               xml = f'''<?xml version="1.0" encoding="utf-8"?>
           <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
             <Style name="s">
@@ -81,29 +82,27 @@ jobs:
                   m.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
                   mapnik.render_to_file(m, png_path)
               except Exception as e:
-                  return None, repr(e)
+                  print(f"RESULT face={face!r} RENDER_ERROR={e!r}")
+                  continue
+
+              # 先复制（不依赖 PIL）
+              safe = face.replace(" ", "_").replace("/", "_").replace(",", "_")
+              dst = f"/tmp/render_{safe}.png"
+              shutil.copy(png_path, dst)
+
+              # 再用 PIL 统计暗像素
               try:
                   from PIL import Image
                   im = Image.open(png_path).convert("L")
                   dark = sum(im.histogram()[:100])
-                  return dark, None
+                  print(f"RESULT face={face!r} dark_pixels={dark} -> {dst}")
               except Exception as e:
-                  return -1, repr(e)
-
-          for face in candidates:
-              dark, err = try_render(face)
-              if err:
-                  print(f"RESULT face={face!r} ERROR={err}")
-              else:
-                  print(f"RESULT face={face!r} dark_pixels={dark}")
-                  import shutil
-                  safe = face.replace(" ", "_").replace("/", "_")
-                  shutil.copy("/tmp/test.png", f"/tmp/render_{safe}.png")
+                  print(f"RESULT face={face!r} PIL_ERROR={e!r} -> {dst}")
           PY
 
       - name: Upload test renders
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: font-test-renders
           path: /tmp/render_*.png
-          if-no-files-found: ignore
+          if-no-files-found: warn
