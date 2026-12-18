@@ -50,6 +50,7 @@ jobs:
             fontconfig \
             fonts-noto-cjk fonts-noto fonts-dejavu \
             fonts-noto-color-emoji fonts-hanazono \
+            fonts-wqy-microhei fonts-wqy-zenhei \
             nodejs npm \
             python3-psycopg2 python3-yaml python3-requests \
             gdal-bin libgdal-dev
@@ -183,8 +184,8 @@ jobs:
           cd carto
           python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
 
-      # ============ 动态探测字体 + 改 TCP + 放大字号 ============
-      - name: Force Fonts, Patch TCP & Enlarge Text Globally
+      # ============ 动态探测字体 + 改 TCP（不再放大字号） ============
+      - name: Force Fonts & Patch TCP
         run: |
           cd carto
           python3 - <<'PY'
@@ -210,6 +211,7 @@ jobs:
               "Noto Sans CJK SC Regular",
               "Noto Sans SC",
               "Noto Sans CJK JP",
+              "WenQuanYi Micro Hei",
           ], "DejaVu Sans")
 
           sc_bold = pick([
@@ -217,12 +219,14 @@ jobs:
               "Noto Sans CJK SC",
               "Noto Sans SC",
               "Noto Sans CJK JP",
+              "WenQuanYi Micro Hei",
           ], sc_regular)
 
           sc_italic = pick([
               "Noto Sans CJK SC",
               "Noto Sans SC",
               "Noto Sans CJK JP",
+              "WenQuanYi Micro Hei",
           ], sc_regular)
 
           print("Picked fonts:", sc_regular, "/", sc_bold, "/", sc_italic)
@@ -251,25 +255,7 @@ jobs:
           with open("project.mml", "w") as f:
               f.write(src)
 
-          # 全局放大字号 1.6x
-          def enlarge_size(match):
-              val = float(match.group(2))
-              return f"{match.group(1)}{val * 1.6:.1f}"
-
-          pattern = re.compile(r'(text-size:\s*)([\d\.]+)')
-          total_replaced = 0
-          for root, dirs, files in os.walk("."):
-              for file in files:
-                  if file.endswith(".mss") or file.endswith(".mml"):
-                      filepath = os.path.join(root, file)
-                      with open(filepath, "r") as f:
-                          content = f.read()
-                      new_content, count = pattern.subn(enlarge_size, content)
-                      if count > 0:
-                          with open(filepath, "w") as f:
-                              f.write(new_content)
-                          total_replaced += count
-          print(f"Enlarged {total_replaced} text-size definitions by 1.6x.")
+          print("Patched fonts.mss and project.mml (no text-size enlargement)")
           PY
 
       - name: Build mapnik.xml
@@ -291,16 +277,6 @@ jobs:
           c = Counter(ch.tag for ch in root)
           for tag, n in c.most_common():
               print(f"  {tag}: {n}")
-
-          import mapnik
-          try:
-              fe = mapnik.FontEngine.instance()
-              faces = fe.faces()
-              print(f"mapnik sees {len(faces)} fonts")
-              for f in sorted(faces)[:30]:
-                  print("  ", f)
-          except Exception as e:
-              print("FontEngine introspection failed:", e)
           PY
           echo "===== fc-list CJK ====="
           fc-list | grep -i -E "noto.*cjk|noto sans sc|hanazono|dejavu" | head -20 || true
@@ -405,7 +381,6 @@ jobs:
           for f in ["tiles_work/bus/bus_lines.geojson", "tiles_work/bus/bus_stops.geojson"]:
               print(f"  {f}: {os.path.getsize(f)} bytes")
           PY
-          echo "Fetch bus data step done (errors ignored, will fall back to base map if empty)"
 
       # ============ 注入公交图层（容错：无效/为空就跳过） ============
       - name: Inject bus layers into mapnik.xml
@@ -511,13 +486,21 @@ jobs:
           import os, math, time
           import mapnik
 
-          # 显式注册字体目录，防止 mapnik 扫不到
-          for d in ["/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.fonts")]:
+          # 显式注册字体目录
+          # 注意：这个版本的 register_fonts 不接受 recurse 关键字，必须用位置参数
+          for d in [
+              "/usr/share/fonts",
+              "/usr/share/fonts/opentype/noto",
+              "/usr/share/fonts/truetype",
+              "/usr/share/fonts/truetype/wqy",
+              "/usr/local/share/fonts",
+              os.path.expanduser("~/.fonts"),
+          ]:
               if os.path.isdir(d):
                   try:
-                      mapnik.register_fonts(d, recurse=True)
-                  except Exception:
-                      pass
+                      mapnik.register_fonts(d)
+                  except Exception as e:
+                      print("register_fonts failed:", d, e)
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
           MIN_Z = int(os.environ.get("MIN_Z", "14"))
