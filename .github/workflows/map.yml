@@ -184,7 +184,7 @@ jobs:
           cd carto
           python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
 
-      # ============ 动态探测字体 + 改 TCP（不再放大字号） ============
+      # ============ 动态探测字体 + 改 TCP（不放大字号） ============
       - name: Force Fonts & Patch TCP
         run: |
           cd carto
@@ -264,7 +264,7 @@ jobs:
           carto -a "3.0.22" project.mml > mapnik.xml
           ls -lh mapnik.xml
 
-      # ============ 调试：确认 XML 结构 + 字体 ============
+      # ============ 调试：确认 XML 结构 + FontSet 内容 ============
       - name: Inspect mapnik.xml structure and fonts
         run: |
           python3 - <<'PY'
@@ -277,11 +277,23 @@ jobs:
           c = Counter(ch.tag for ch in root)
           for tag, n in c.most_common():
               print(f"  {tag}: {n}")
+          # 打印 FontSet 内容
+          for el in root:
+              if el.tag.split('}')[-1] == "FontSet":
+                  print("FONTSET:", el.attrib, [ch.attrib for ch in el])
+          # 打印前几个 TextSymbolizer
+          count = 0
+          for el in root.iter():
+              if el.tag.split('}')[-1] == "TextSymbolizer":
+                  print("TEXTSYMBOLIZER:", el.attrib)
+                  count += 1
+                  if count >= 3:
+                      break
           PY
-          echo "===== fc-list CJK ====="
-          fc-list | grep -i -E "noto.*cjk|noto sans sc|hanazono|dejavu" | head -20 || true
-          echo "===== faces referenced in mapnik.xml ====="
-          grep -o 'face="[^"]*"' carto/mapnik.xml | sort -u | head -40 || true
+          echo "===== fonts.mss ====="
+          cat carto/style/fonts.mss
+          echo "===== grep fonts.mss in project.mml ====="
+          grep -n "fonts.mss" carto/project.mml || true
 
       # ============ 抓取公交数据并转 GeoJSON（带重试 + 容错） ============
       - name: Fetch bus data (Overpass) -> GeoJSON
@@ -486,21 +498,10 @@ jobs:
           import os, math, time
           import mapnik
 
-          # 显式注册字体目录
-          # 注意：这个版本的 register_fonts 不接受 recurse 关键字，必须用位置参数
-          for d in [
-              "/usr/share/fonts",
-              "/usr/share/fonts/opentype/noto",
-              "/usr/share/fonts/truetype",
-              "/usr/share/fonts/truetype/wqy",
-              "/usr/local/share/fonts",
-              os.path.expanduser("~/.fonts"),
-          ]:
-              if os.path.isdir(d):
-                  try:
-                      mapnik.register_fonts(d)
-                  except Exception as e:
-                      print("register_fonts failed:", d, e)
+          # 注意：不调用 mapnik.register_fonts()！
+          # mapnik 默认扫描系统字体目录（/usr/share/fonts 等）；
+          # 手动 register_fonts 在部分版本会重置字体表，导致默认字体丢失 → 方块。
+          # 原工作流未调用 register_fonts 时字体正常，所以这里保持不调用。
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
           MIN_Z = int(os.environ.get("MIN_Z", "14"))
