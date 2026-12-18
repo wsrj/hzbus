@@ -92,7 +92,7 @@ jobs:
 
           for i in 1 2 3 4 5 6; do
             echo "Attempt $i/6 ..."
-            if curl -L --fail --show-error \
+            if curl -4 -L --fail --show-error \
               --connect-timeout 30 \
               --max-time 1800 \
               --retry 3 \
@@ -307,9 +307,10 @@ jobs:
           echo "===== faces referenced in mapnik.xml ====="
           grep -o 'face="[^"]*"' carto/mapnik.xml | sort -u | head -40 || true
 
-      # ============ 抓取公交数据并转 GeoJSON（带重试） ============
+      # ============ 抓取公交数据并转 GeoJSON（带重试 + 容错） ============
       - name: Fetch bus data (Overpass) -> GeoJSON
         run: |
+          set +e
           mkdir -p tiles_work/bus
           python3 - <<'PY'
           import json, requests, sys, time
@@ -349,7 +350,7 @@ jobs:
               if data is not None:
                   break
           if data is None:
-              print("WARNING: no bus data, continuing with empty set")
+              print("WARNING: no bus data, will render base map only")
               data = {"elements": []}
 
           nodes = {}
@@ -400,39 +401,58 @@ jobs:
                "tiles_work/bus/bus_stops.geojson")
 
           print(f"bus lines: {len(line_features)}, bus stops: {len(stop_features)}")
+          import os
+          for f in ["tiles_work/bus/bus_lines.geojson", "tiles_work/bus/bus_stops.geojson"]:
+              print(f"  {f}: {os.path.getsize(f)} bytes")
           PY
+          echo "Fetch bus data step done (errors ignored, will fall back to base map if empty)"
 
-      # ============ 注入公交图层（绝对路径） ============
+      # ============ 注入公交图层（容错：无效/为空就跳过） ============
       - name: Inject bus layers into mapnik.xml
         run: |
+          set +e
           python3 - <<'PY'
-          import os, re
+          import os, re, json
 
           xml_path = "carto/mapnik.xml"
           with open(xml_path, "r", encoding="utf-8") as f:
               src = f.read()
 
-          # 1) 找到 <Map ...> 开标签
           m = re.search(r'<Map\b[^>]*>', src)
           if not m:
               raise SystemExit("No <Map> tag found")
           map_open_end = m.end()
 
-          # 2) 找到 </Map> 闭标签
           map_close = src.rfind("</Map>")
           if map_close == -1:
               raise SystemExit("No </Map> tag found")
 
-          # 3) 用绝对路径，避免 mapnik 按 mapnik.xml 目录拼接相对路径
           bus_dir = os.path.abspath("tiles_work/bus")
           lines_file = os.path.join(bus_dir, "bus_lines.geojson")
           stops_file = os.path.join(bus_dir, "bus_stops.geojson")
-          print("lines:", lines_file, "exists:", os.path.exists(lines_file))
-          print("stops:", stops_file, "exists:", os.path.exists(stops_file))
-          assert os.path.exists(lines_file), f"missing {lines_file}"
-          assert os.path.exists(stops_file), f"missing {stops_file}"
 
-          # 4) Style 片段（必须在 Layer 之前定义；插在 <Map> 之后最前）
+          def valid_geojson(path):
+              if not os.path.exists(path):
+                  print(f"  missing: {path}")
+                  return False
+              try:
+                  with open(path, "r", encoding="utf-8") as fh:
+                      d = json.load(fh)
+                  n = len(d.get("features", []))
+                  print(f"  {path}: type={d.get('type')}, features={n}")
+                  return d.get("type") == "FeatureCollection" and n > 0
+              except Exception as e:
+                  print(f"  invalid JSON: {path}: {e}")
+                  return False
+
+          use_lines = valid_geojson(lines_file)
+          use_stops = valid_geojson(stops_file)
+          print("use_lines =", use_lines, "use_stops =", use_stops)
+
+          if not use_lines and not use_stops:
+              print("WARNING: no valid bus GeoJSON, skipping bus layer injection (base map only)")
+              raise SystemExit(0)
+
           styles = """
           <Style name="bus_lines_style">
             <Rule>
@@ -446,32 +466,33 @@ jobs:
           </Style>
           """
 
-          # 5) Layer 片段（追加到 </Map> 前，渲染在最上层）
-          layers = f"""
+          layers = ""
+          if use_lines:
+              layers += f"""
           <Layer name="bus_lines" srs="+proj=longlat +datum=WGS84 +no_defs">
             <StyleName>bus_lines_style</StyleName>
             <Datasource>
               <Parameter name="type">geojson</Parameter>
               <Parameter name="file">{lines_file}</Parameter>
-              <Parameter name="layer">OGRGeoJSON</Parameter>
             </Datasource>
           </Layer>
+          """
+          if use_stops:
+              layers += f"""
           <Layer name="bus_stops" srs="+proj=longlat +datum=WGS84 +no_defs">
             <StyleName>bus_stops_style</StyleName>
             <Datasource>
               <Parameter name="type">geojson</Parameter>
               <Parameter name="file">{stops_file}</Parameter>
-              <Parameter name="layer">OGRGeoJSON</Parameter>
             </Datasource>
           </Layer>
           """
 
           new_src = src[:map_open_end] + styles + src[map_open_end:map_close] + layers + src[map_close:]
-
           with open(xml_path, "w", encoding="utf-8") as f:
               f.write(new_src)
 
-          print("Injected bus layers into mapnik.xml (absolute paths)")
+          print("Injected bus layers into mapnik.xml")
           PY
 
       # ============ 清空旧瓦片 ============
