@@ -1,84 +1,123 @@
-- name: Test render with face-name (correct syntax)
-  run: |
-    python3 - <<'PY'
-    import mapnik, os
+name: debug-fonts
 
-    for d in ["/usr/share/fonts", "/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/wqy"]:
-        if os.path.isdir(d):
-            try:
-                mapnik.register_fonts(d, recurse=True)
-            except Exception as e:
-                print("register failed:", d, e)
+on:
+  workflow_dispatch:
 
-    test_geojson = "/tmp/test.geojson"
-    with open(test_geojson, "w") as f:
-        f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
+jobs:
+  debug:
+    runs-on: ubuntu-latest
 
-    # 候选：fc-scan 的 family / fullname / postscriptname
-    candidates = [
-        "Noto Sans CJK SC",
-        "Noto Sans CJK SC Regular",
-        "NotoSansCJKsc-Regular",
-        "Noto Sans CJK JP",
-        "Noto Sans CJK JP Regular",
-        "NotoSansCJKjp-Regular",
-        "WenQuanYi Micro Hei",
-        "WenQuanYiMicroHei",
-        "WenQuanYi Zen Hei",
-        "WenQuanYiZenHei",
-        "DejaVu Sans Book",
-    ]
+    steps:
+      - name: Install font packages + mapnik
+        run: |
+          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list 2>/dev/null || true
 
-    def try_render(face):
-        xml = f'''<?xml version="1.0" encoding="utf-8"?>
-    <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
-      <Style name="s">
-        <Rule>
-          <TextSymbolizer face-name="{face}" size="24" fill="black" allow-overlap="true">测试中文 ABC</TextSymbolizer>
-        </Rule>
-      </Style>
-      <Layer name="l" srs="+proj=longlat +datum=WGS84 +no_defs">
-        <StyleName>s</StyleName>
-        <Datasource>
-          <Parameter name="type">geojson</Parameter>
-          <Parameter name="file">{test_geojson}</Parameter>
-        </Datasource>
-      </Layer>
-    </Map>'''
-        xml_path = "/tmp/test.xml"
-        png_path = "/tmp/test.png"
-        with open(xml_path, "w") as f:
-            f.write(xml)
-        try:
-            m = mapnik.Map(256, 256)
-            mapnik.load_map(m, xml_path)
-            m.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
-            mapnik.render_to_file(m, png_path)
-        except Exception as e:
-            return None, repr(e)
-        try:
-            from PIL import Image
-            im = Image.open(png_path).convert("L")
-            dark = sum(im.histogram()[:100])
-            return dark, None
-        except Exception as e:
-            return -1, repr(e)
+          sudo apt-get update -o Acquire::http::Timeout=15 -o Acquire::Retries=3
+          sudo apt-get install -y -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
+            fontconfig libmapnik-dev mapnik-utils \
+            fonts-noto-cjk fonts-noto fonts-dejavu \
+            fonts-noto-color-emoji fonts-hanazono \
+            fonts-wqy-microhei fonts-wqy-zenhei
 
-    for face in candidates:
-        dark, err = try_render(face)
-        if err:
-            print(f"RESULT face={face!r} ERROR={err}")
-        else:
-            print(f"RESULT face={face!r} dark_pixels={dark}")
-            if dark > 0:
-                import shutil
-                safe = face.replace(" ", "_").replace("/", "_")
-                shutil.copy("/tmp/test.png", f"/tmp/ok_{safe}.png")
-    PY
+          sudo fc-cache -fv
 
-- name: Upload test renders
-  uses: actions/upload-artifact@v4
-  with:
-    name: font-test-renders
-    path: /tmp/ok_*.png
-    if-no-files-found: ignore
+          python3 -m pip install --upgrade pip
+          python3 -m pip install mapnik || python3 -m pip install --no-binary :all: mapnik
+
+      - name: fc-scan face names in .ttc
+        run: |
+          echo "===== NotoSansCJK-Regular.ttc ====="
+          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
+            /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc | head -20 || true
+          echo "===== wqy-microhei.ttc ====="
+          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
+            /usr/share/fonts/truetype/wqy/wqy-microhei.ttc | head -20 || true
+          echo "===== wqy-zenhei.ttc ====="
+          fc-scan --format "%{family} | %{fullname} | %{postscriptname}\n" \
+            /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc | head -20 || true
+
+      - name: Test render with face-name (correct syntax)
+        run: |
+          python3 - <<'PY'
+          import mapnik, os
+
+          for d in ["/usr/share/fonts", "/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/wqy"]:
+              if os.path.isdir(d):
+                  try:
+                      mapnik.register_fonts(d, recurse=True)
+                  except Exception as e:
+                      print("register failed:", d, e)
+
+          test_geojson = "/tmp/test.geojson"
+          with open(test_geojson, "w") as f:
+              f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
+
+          # 候选：fc-scan 的 family / fullname / postscriptname
+          candidates = [
+              "Noto Sans CJK SC",
+              "Noto Sans CJK SC Regular",
+              "NotoSansCJKsc-Regular",
+              "Noto Sans CJK JP",
+              "Noto Sans CJK JP Regular",
+              "NotoSansCJKjp-Regular",
+              "WenQuanYi Micro Hei",
+              "WenQuanYiMicroHei",
+              "WenQuanYi Zen Hei",
+              "WenQuanYiZenHei",
+              "DejaVu Sans Book",
+          ]
+
+          def try_render(face):
+              xml = f'''<?xml version="1.0" encoding="utf-8"?>
+          <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
+            <Style name="s">
+              <Rule>
+                <TextSymbolizer face-name="{face}" size="24" fill="black" allow-overlap="true">测试中文 ABC</TextSymbolizer>
+              </Rule>
+            </Style>
+            <Layer name="l" srs="+proj=longlat +datum=WGS84 +no_defs">
+              <StyleName>s</StyleName>
+              <Datasource>
+                <Parameter name="type">geojson</Parameter>
+                <Parameter name="file">{test_geojson}</Parameter>
+              </Datasource>
+            </Layer>
+          </Map>'''
+              xml_path = "/tmp/test.xml"
+              png_path = "/tmp/test.png"
+              with open(xml_path, "w") as f:
+                  f.write(xml)
+              try:
+                  m = mapnik.Map(256, 256)
+                  mapnik.load_map(m, xml_path)
+                  m.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
+                  mapnik.render_to_file(m, png_path)
+              except Exception as e:
+                  return None, repr(e)
+              try:
+                  from PIL import Image
+                  im = Image.open(png_path).convert("L")
+                  dark = sum(im.histogram()[:100])
+                  return dark, None
+              except Exception as e:
+                  return -1, repr(e)
+
+          for face in candidates:
+              dark, err = try_render(face)
+              if err:
+                  print(f"RESULT face={face!r} ERROR={err}")
+              else:
+                  print(f"RESULT face={face!r} dark_pixels={dark}")
+                  if dark > 0:
+                      import shutil
+                      safe = face.replace(" ", "_").replace("/", "_")
+                      shutil.copy("/tmp/test.png", f"/tmp/ok_{safe}.png")
+          PY
+
+      - name: Upload test renders
+        uses: actions/upload-artifact@v4
+        with:
+          name: font-test-renders
+          path: /tmp/ok_*.png
+          if-no-files-found: ignore
