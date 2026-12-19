@@ -48,7 +48,6 @@ jobs:
             fontconfig \
             fonts-noto-cjk fonts-noto fonts-dejavu \
             fonts-noto-color-emoji fonts-hanazono \
-            fonts-wqy-microhei fonts-wqy-zenhei \
             nodejs npm \
             python3-psycopg2 python3-yaml python3-requests \
             gdal-bin libgdal-dev
@@ -178,23 +177,22 @@ jobs:
           cd carto
           python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
 
-      # ============ 字体：用 WenQuanYi Micro Hei（单 face .ttc） + DejaVu fallback ============
+      # ============ 恢复原工作流的硬编码字体写法 ============
       - name: Force Fonts & Patch TCP
         run: |
           cd carto
           python3 - <<'PY'
-          import re, os
+          import re
 
-          # 用 WenQuanYi Micro Hei（单 face .ttc，mapnik FontSet 兼容性好）
-          # 保留 DejaVu fallback，避免 no valid fonts
+          # 恢复原工作流写法：硬编码 "Noto Sans CJK SC Regular" / "Noto Sans CJK SC Bold" + fallback
           fonts_mss = (
-              '@book-fonts:    "WenQuanYi Micro Hei", "DejaVu Sans Book";\n'
-              '@bold-fonts:    "WenQuanYi Micro Hei", "DejaVu Sans Bold", @book-fonts;\n'
-              '@oblique-fonts: "WenQuanYi Micro Hei", "DejaVu Sans Oblique", @book-fonts;\n'
+              '@book-fonts:    "Noto Sans CJK SC Regular", "Noto Sans Regular", "Noto Sans CJK JP Regular";\n'
+              '@bold-fonts:    "Noto Sans CJK SC Bold", "Noto Sans Bold", "Noto Sans CJK JP Bold", @book-fonts;\n'
+              '@oblique-fonts: "Noto Sans CJK SC Regular", "Noto Sans Italic", @book-fonts;\n'
           )
           with open("style/fonts.mss", "w") as f:
               f.write(fonts_mss)
-          print("wrote fonts.mss with WenQuanYi Micro Hei")
+          print("wrote fonts.mss (original hardcoded, with Regular suffix + fallback)")
 
           with open("project.mml", "r") as f:
               src = f.read()
@@ -212,7 +210,7 @@ jobs:
 
           with open("project.mml", "w") as f:
               f.write(src)
-          print("patched project.mml")
+          print("patched project.mml db connection")
           PY
 
       - name: Build mapnik.xml
@@ -229,7 +227,6 @@ jobs:
           tree = ET.parse("carto/mapnik.xml")
           root = tree.getroot()
           print("ROOT TAG:", root.tag)
-          print("TOP-LEVEL CHILDREN:")
           c = Counter(ch.tag for ch in root)
           for tag, n in c.most_common():
               print(f"  {tag}: {n}")
@@ -246,72 +243,83 @@ jobs:
           PY
           echo "===== fonts.mss ====="
           cat carto/style/fonts.mss
-          echo "===== raw FontSet XML ====="
-          grep -A5 "<FontSet" carto/mapnik.xml | head -30
 
-      - name: Fetch bus data (Overpass) -> GeoJSON
+      # ============ 本地 PBF 提取公交数据（不依赖 Overpass） ============
+      - name: Extract bus data from local PBF -> GeoJSON
         run: |
           set +e
           mkdir -p tiles_work/bus
+
+          echo "===== filter bus lines (default includes references) ====="
+          osmium tags-filter street.osm.pbf \
+            r/route=bus,trolleybus \
+            -o bus_lines.osm.pbf || echo "WARN: bus_lines filter failed"
+
+          echo "===== filter bus stops (highway=bus_stop) ====="
+          osmium tags-filter street.osm.pbf \
+            n/highway=bus_stop \
+            -o bus_stops1.osm.pbf || echo "WARN: bus_stops1 filter failed"
+
+          echo "===== filter bus platforms (public_transport=platform AND bus=yes) ====="
+          osmium tags-filter street.osm.pbf \
+            n/public_transport=platform n/+bus=yes \
+            -o bus_stops2.osm.pbf || echo "WARN: bus_stops2 filter failed"
+
+          ls -lh bus_lines.osm.pbf bus_stops1.osm.pbf bus_stops2.osm.pbf 2>/dev/null || true
+
+          echo "===== convert each to XML ====="
+          osmium cat bus_lines.osm.pbf -f osm -o /tmp/bus_lines.osm || echo "WARN: cat bus_lines failed"
+          osmium cat bus_stops1.osm.pbf -f osm -o /tmp/bus_stops1.osm || echo "WARN: cat bus_stops1 failed"
+          osmium cat bus_stops2.osm.pbf -f osm -o /tmp/bus_stops2.osm || echo "WARN: cat bus_stops2 failed"
+
+          ls -lh /tmp/bus_lines.osm /tmp/bus_stops1.osm /tmp/bus_stops2.osm 2>/dev/null || true
+
           python3 - <<'PY'
-          import json, requests, sys, time
-
-          S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
-          bbox = f"{S},{W},{N},{E}"
-
-          q = f"""
-          [out:json][timeout:180];
-          (
-            relation["type"="route"]["route"~"bus|trolleybus"]({bbox});
-            node["highway"="bus_stop"]({bbox});
-            node["public_transport"="platform"]["bus"="yes"]({bbox});
-          );
-          out body;
-          >;
-          out skel qt;
-          """
-
-          endpoints = [
-              "https://overpass-api.de/api/interpreter",
-              "https://overpass.kumi.systems/api/interpreter",
-              "https://overpass.private.coffee/api/interpreter",
-          ]
-          data = None
-          for ep in endpoints:
-              for attempt in range(1, 4):
-                  try:
-                      r = requests.post(ep, data={"data": q}, timeout=180)
-                      r.raise_for_status()
-                      data = r.json()
-                      print(f"Overpass OK via {ep} (attempt {attempt}), elements={len(data.get('elements',[]))}")
-                      break
-                  except Exception as e:
-                      print(f"Overpass fail {ep} attempt {attempt}: {e}", file=sys.stderr)
-                      time.sleep(5)
-              if data is not None:
-                  break
-          if data is None:
-              print("WARNING: no bus data, will render base map only")
-              data = {"elements": []}
+          import json, os
+          import xml.etree.ElementTree as ET
 
           nodes = {}
-          for el in data["elements"]:
-              if el["type"] == "node":
-                  nodes[el["id"]] = (el["lon"], el["lat"])
+          node_tags = {}
+          ways = {}
+          relations = []
 
-          relations = [e for e in data["elements"] if e["type"] == "relation"]
-          ways = {e["id"]: e for e in data["elements"] if e["type"] == "way"}
+          for xml_path in ["/tmp/bus_lines.osm", "/tmp/bus_stops1.osm", "/tmp/bus_stops2.osm"]:
+              if not os.path.exists(xml_path):
+                  print(f"WARNING: {xml_path} not found, skip")
+                  continue
+              print(f"Parsing {xml_path} size={os.path.getsize(xml_path)}")
+              tree = ET.parse(xml_path)
+              root = tree.getroot()
+              for el in root:
+                  if el.tag == "node":
+                      nid = el.attrib["id"]
+                      nodes[nid] = (float(el.attrib["lon"]), float(el.attrib["lat"]))
+                      tags = {t.attrib["k"]: t.attrib["v"] for t in el if t.tag == "tag"}
+                      if tags:
+                          node_tags[nid] = tags
+                  elif el.tag == "way":
+                      wid = el.attrib["id"]
+                      nds = [n.attrib["ref"] for n in el if n.tag == "nd"]
+                      ways[wid] = nds
+                  elif el.tag == "relation":
+                      members = [(m.attrib["type"], m.attrib["ref"]) for m in el if m.tag == "member"]
+                      tags = {t.attrib["k"]: t.attrib["v"] for t in el if t.tag == "tag"}
+                      relations.append((members, tags))
+
+          print(f"merged: nodes={len(nodes)} node_tags={len(node_tags)} ways={len(ways)} relations={len(relations)}")
 
           line_features = []
-          for rel in relations:
-              tags = rel.get("tags", {})
+          for members, tags in relations:
+              if tags.get("type") != "route":
+                  continue
+              if tags.get("route") not in ("bus", "trolleybus"):
+                  continue
               name = tags.get("name", "bus")
-              ref  = tags.get("ref", "")
+              ref = tags.get("ref", "")
               label = f"{ref} {name}".strip()
-              for m in rel.get("members", []):
-                  if m["type"] == "way" and m["ref"] in ways:
-                      w = ways[m["ref"]]
-                      coords = [nodes[n] for n in w.get("nodes", []) if n in nodes]
+              for mtype, mref in members:
+                  if mtype == "way" and mref in ways:
+                      coords = [nodes[n] for n in ways[mref] if n in nodes]
                       if len(coords) >= 2:
                           line_features.append({
                               "type": "Feature",
@@ -320,16 +328,13 @@ jobs:
                           })
 
           stop_features = []
-          for el in data["elements"]:
-              if el["type"] != "node":
-                  continue
-              tags = el.get("tags", {})
+          for nid, tags in node_tags.items():
               if tags.get("highway") == "bus_stop" or \
                  (tags.get("public_transport") == "platform" and tags.get("bus") == "yes"):
                   stop_features.append({
                       "type": "Feature",
                       "properties": {"name": tags.get("name", "")},
-                      "geometry": {"type": "Point", "coordinates": [el["lon"], el["lat"]]},
+                      "geometry": {"type": "Point", "coordinates": list(nodes[nid])},
                   })
 
           def dump(fc, path):
@@ -342,7 +347,6 @@ jobs:
                "tiles_work/bus/bus_stops.geojson")
 
           print(f"bus lines: {len(line_features)}, bus stops: {len(stop_features)}")
-          import os
           for f in ["tiles_work/bus/bus_lines.geojson", "tiles_work/bus/bus_stops.geojson"]:
               print(f"  {f}: {os.path.getsize(f)} bytes")
           PY
@@ -447,6 +451,8 @@ jobs:
           python3 - <<'PY'
           import os, math, time
           import mapnik
+
+          # 与原工作流一致：不调用 register_fonts
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
           MIN_Z = int(os.environ.get("MIN_Z", "15"))
