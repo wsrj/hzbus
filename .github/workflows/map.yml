@@ -244,7 +244,7 @@ jobs:
           echo "===== fonts.mss ====="
           cat carto/style/fonts.mss
 
-      # ============ 本地 PBF 提取公交数据 ============
+      # ============ 本地 PBF 提取公交数据（合并为 MultiLineString） ============
       - name: Extract bus data from local PBF -> GeoJSON
         run: |
           set +e
@@ -309,15 +309,20 @@ jobs:
               name = tags.get("name", "bus")
               ref = tags.get("ref", "") or tags.get("name", "")
               label = f"{tags.get('ref', '')} {name}".strip()
+
+              coords_all = []
               for mtype, mref in members:
                   if mtype == "way" and mref in ways:
                       coords = [nodes[n] for n in ways[mref] if n in nodes]
                       if len(coords) >= 2:
-                          line_features.append({
-                              "type": "Feature",
-                              "properties": {"name": label, "ref": ref},
-                              "geometry": {"type": "LineString", "coordinates": coords},
-                          })
+                          coords_all.append(coords)
+
+              if coords_all:
+                  line_features.append({
+                      "type": "Feature",
+                      "properties": {"name": label, "ref": ref},
+                      "geometry": {"type": "MultiLineString", "coordinates": coords_all},
+                  })
 
           stop_features = []
           for nid, tags in node_tags.items():
@@ -343,7 +348,7 @@ jobs:
               print(f"  {f}: {os.path.getsize(f)} bytes")
           PY
 
-      # ============ 注入公交图层（含线路编号 + 站名标注） ============
+      # ============ 注入公交图层（线/编号分层 + 站名） ============
       - name: Inject bus layers into mapnik.xml
         run: |
           set +e
@@ -392,14 +397,18 @@ jobs:
           styles = """
           <Style name="bus_lines_style">
             <Rule>
-              <LineSymbolizer stroke="#1565C0" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.85"/>
-              <TextSymbolizer face-name="Noto Sans CJK SC Regular" size="11" fill="#1565C0" halo-fill="rgba(255,255,255,0.9)" halo-radius="1.5" placement="line" allow-overlap="false" spacing="120" min-distance="60">[ref]</TextSymbolizer>
+              <LineSymbolizer stroke="#1E88E5" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.65"/>
+            </Rule>
+          </Style>
+          <Style name="bus_labels_style">
+            <Rule>
+              <TextSymbolizer face-name="Noto Sans CJK SC Regular" size="14" fill="#0D3B66" halo-fill="rgba(255,255,255,0.95)" halo-radius="2" placement="line" allow-overlap="false" spacing="300" min-distance="120">[ref]</TextSymbolizer>
             </Rule>
           </Style>
           <Style name="bus_stops_style">
             <Rule>
-              <MarkersSymbolizer allow-overlap="true" fill="#FFFFFF" stroke="#D32F2F" stroke-width="1.5" width="8" height="8"/>
-              <TextSymbolizer face-name="Noto Sans CJK SC Regular" size="9" fill="#333333" halo-fill="rgba(255,255,255,0.85)" halo-radius="1" dy="-10" allow-overlap="false">[name]</TextSymbolizer>
+              <MarkersSymbolizer allow-overlap="true" fill="#FFFFFF" stroke="#D32F2F" stroke-width="1.5" width="7" height="7"/>
+              <TextSymbolizer face-name="Noto Sans CJK SC Regular" size="10" fill="#333333" halo-fill="rgba(255,255,255,0.9)" halo-radius="1.4" dy="-11" allow-overlap="false">[name]</TextSymbolizer>
             </Rule>
           </Style>
           """
@@ -409,6 +418,13 @@ jobs:
               layers += f"""
           <Layer name="bus_lines" srs="+proj=longlat +datum=WGS84 +no_defs">
             <StyleName>bus_lines_style</StyleName>
+            <Datasource>
+              <Parameter name="type">geojson</Parameter>
+              <Parameter name="file">{lines_file}</Parameter>
+            </Datasource>
+          </Layer>
+          <Layer name="bus_labels" srs="+proj=longlat +datum=WGS84 +no_defs">
+            <StyleName>bus_labels_style</StyleName>
             <Datasource>
               <Parameter name="type">geojson</Parameter>
               <Parameter name="file">{lines_file}</Parameter>
@@ -430,7 +446,7 @@ jobs:
           with open(xml_path, "w", encoding="utf-8") as f:
               f.write(new_src)
 
-          print("Injected bus layers into mapnik.xml (with ref + name labels)")
+          print("Injected bus layers into mapnik.xml (lines + labels + stops)")
           PY
 
       - name: Clean old tiles
@@ -448,7 +464,7 @@ jobs:
           import os, math, time
           import mapnik
 
-          # pip mapnik 默认不扫描系统字体目录，显式注册（register_fonts 本身递归，无 recurse 参数）
+          # pip mapnik 默认不扫描系统字体目录，显式注册
           for d in [
               "/usr/share/fonts",
               "/usr/share/fonts/opentype/noto",
@@ -521,7 +537,7 @@ jobs:
           print(f"ALL DONE: {total} tiles in {time.time()-t_start:.1f}s")
           PY
 
-      # ============ 提交瓦片（含 pull --rebase 容错） ============
+      # ============ 提交瓦片（含 rebase 容错） ============
       - name: Commit tiles to repo
         run: |
           git config user.name "github-actions[bot]"
