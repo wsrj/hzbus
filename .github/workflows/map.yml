@@ -178,59 +178,23 @@ jobs:
           cd carto
           python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
 
-      # 保持方案 1：FontSet 只放 CJK 字体（不改）
+      # ============ 字体：用 WenQuanYi Micro Hei（单 face .ttc） + DejaVu fallback ============
       - name: Force Fonts & Patch TCP
         run: |
           cd carto
           python3 - <<'PY'
-          import re, os, subprocess
+          import re, os
 
-          out = subprocess.check_output(["fc-list", ":", "family"], text=True, errors="ignore")
-          families = set()
-          for line in out.splitlines():
-              for fam in line.split(","):
-                  fam = fam.strip()
-                  if fam:
-                      families.add(fam)
-
-          def pick(candidates, fallback):
-              for c in candidates:
-                  if c in families:
-                      return c
-              return fallback
-
-          sc_regular = pick([
-              "Noto Sans CJK SC",
-              "Noto Sans CJK SC Regular",
-              "Noto Sans SC",
-              "Noto Sans CJK JP",
-              "WenQuanYi Micro Hei",
-          ], "DejaVu Sans")
-
-          sc_bold = pick([
-              "Noto Sans CJK SC Bold",
-              "Noto Sans CJK SC",
-              "Noto Sans SC",
-              "Noto Sans CJK JP",
-              "WenQuanYi Micro Hei",
-          ], sc_regular)
-
-          sc_italic = pick([
-              "Noto Sans CJK SC",
-              "Noto Sans SC",
-              "Noto Sans CJK JP",
-              "WenQuanYi Micro Hei",
-          ], sc_regular)
-
-          print("Picked fonts:", sc_regular, "/", sc_bold, "/", sc_italic)
-
+          # 用 WenQuanYi Micro Hei（单 face .ttc，mapnik FontSet 兼容性好）
+          # 保留 DejaVu fallback，避免 no valid fonts
           fonts_mss = (
-              f'@book-fonts:    "{sc_regular}";\n'
-              f'@bold-fonts:    "{sc_bold}", "{sc_regular}";\n'
-              f'@oblique-fonts: "{sc_regular}";\n'
+              '@book-fonts:    "WenQuanYi Micro Hei", "DejaVu Sans Book";\n'
+              '@bold-fonts:    "WenQuanYi Micro Hei", "DejaVu Sans Bold", @book-fonts;\n'
+              '@oblique-fonts: "WenQuanYi Micro Hei", "DejaVu Sans Oblique", @book-fonts;\n'
           )
           with open("style/fonts.mss", "w") as f:
               f.write(fonts_mss)
+          print("wrote fonts.mss with WenQuanYi Micro Hei")
 
           with open("project.mml", "r") as f:
               src = f.read()
@@ -248,8 +212,7 @@ jobs:
 
           with open("project.mml", "w") as f:
               f.write(src)
-
-          print("Patched fonts.mss (CJK only, no fallback) and project.mml")
+          print("patched project.mml")
           PY
 
       - name: Build mapnik.xml
@@ -257,34 +220,6 @@ jobs:
           cd carto
           carto -a "3.0.22" project.mml > mapnik.xml
           ls -lh mapnik.xml
-
-      # ============ 唯一新增：修正 FontSet 的 face-name → face ============
-      - name: Fix Font element attribute (face-name -> face)
-        run: |
-          python3 - <<'PY'
-          import re
-          path = "carto/mapnik.xml"
-          with open(path, "r", encoding="utf-8") as f:
-              src = f.read()
-
-          n1 = src.count('<Font face-name=')
-          n2 = src.count('<Font face=')
-          print(f"before: <Font face-name= count={n1}, <Font face= count={n2}")
-
-          if n1 > 0:
-              src = src.replace('<Font face-name=', '<Font face=')
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(src)
-              print("replaced <Font face-name= -> <Font face=")
-          else:
-              print("no <Font face-name= found, nothing to replace")
-
-          # 打印 FontSet 原始 XML 片段以便确认
-          m = re.search(r'<FontSet.*?</FontSet>', src, re.S)
-          if m:
-              print("FontSet sample:")
-              print(m.group(0)[:800])
-          PY
 
       - name: Inspect mapnik.xml structure and fonts
         run: |
