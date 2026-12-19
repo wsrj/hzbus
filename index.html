@@ -18,15 +18,15 @@
       zoom: 16,
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
+      maxBounds: [
+        [BBOX.south, BBOX.west],
+        [BBOX.north, BBOX.east],
+      ],
     });
     map.attributionControl.setPrefix(false);
     L.tileLayer("tiles/{z}/{x}/{y}.png", {
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
-      maxBounds: [
-        [BBOX.south, BBOX.west],
-        [BBOX.north, BBOX.east],
-      ],
       bounds: [
         [BBOX.south, BBOX.west],
         [BBOX.north, BBOX.east],
