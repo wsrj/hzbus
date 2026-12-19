@@ -48,6 +48,7 @@ jobs:
             fontconfig \
             fonts-noto-cjk fonts-noto fonts-dejavu \
             fonts-noto-color-emoji fonts-hanazono \
+            fonts-wqy-microhei fonts-wqy-zenhei \
             nodejs npm \
             python3-psycopg2 python3-yaml python3-requests \
             gdal-bin libgdal-dev
@@ -177,22 +178,21 @@ jobs:
           cd carto
           python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
 
-      # ============ 恢复原工作流的硬编码字体写法 ============
+      # ============ 字体：多重 fallback（带/不带 Regular + DejaVu 兜底） ============
       - name: Force Fonts & Patch TCP
         run: |
           cd carto
           python3 - <<'PY'
           import re
 
-          # 恢复原工作流写法：硬编码 "Noto Sans CJK SC Regular" / "Noto Sans CJK SC Bold" + fallback
           fonts_mss = (
-              '@book-fonts:    "Noto Sans CJK SC Regular", "Noto Sans Regular", "Noto Sans CJK JP Regular";\n'
-              '@bold-fonts:    "Noto Sans CJK SC Bold", "Noto Sans Bold", "Noto Sans CJK JP Bold", @book-fonts;\n'
-              '@oblique-fonts: "Noto Sans CJK SC Regular", "Noto Sans Italic", @book-fonts;\n'
+              '@book-fonts:    "Noto Sans CJK SC Regular", "Noto Sans CJK SC", "Noto Sans Regular", "DejaVu Sans Book";\n'
+              '@bold-fonts:    "Noto Sans CJK SC Bold", "Noto Sans CJK SC", "Noto Sans Bold", "DejaVu Sans Bold", @book-fonts;\n'
+              '@oblique-fonts: "Noto Sans CJK SC Regular", "Noto Sans CJK SC", "Noto Sans Italic", "DejaVu Sans Oblique", @book-fonts;\n'
           )
           with open("style/fonts.mss", "w") as f:
               f.write(fonts_mss)
-          print("wrote fonts.mss (original hardcoded, with Regular suffix + fallback)")
+          print("wrote fonts.mss (multi fallback)")
 
           with open("project.mml", "r") as f:
               src = f.read()
@@ -244,35 +244,27 @@ jobs:
           echo "===== fonts.mss ====="
           cat carto/style/fonts.mss
 
-      # ============ 本地 PBF 提取公交数据（不依赖 Overpass） ============
+      # ============ 本地 PBF 提取公交数据 ============
       - name: Extract bus data from local PBF -> GeoJSON
         run: |
           set +e
           mkdir -p tiles_work/bus
 
-          echo "===== filter bus lines (default includes references) ====="
           osmium tags-filter street.osm.pbf \
             r/route=bus,trolleybus \
             -o bus_lines.osm.pbf || echo "WARN: bus_lines filter failed"
 
-          echo "===== filter bus stops (highway=bus_stop) ====="
           osmium tags-filter street.osm.pbf \
             n/highway=bus_stop \
             -o bus_stops1.osm.pbf || echo "WARN: bus_stops1 filter failed"
 
-          echo "===== filter bus platforms (public_transport=platform AND bus=yes) ====="
           osmium tags-filter street.osm.pbf \
             n/public_transport=platform n/+bus=yes \
             -o bus_stops2.osm.pbf || echo "WARN: bus_stops2 filter failed"
 
-          ls -lh bus_lines.osm.pbf bus_stops1.osm.pbf bus_stops2.osm.pbf 2>/dev/null || true
-
-          echo "===== convert each to XML ====="
           osmium cat bus_lines.osm.pbf -f osm -o /tmp/bus_lines.osm || echo "WARN: cat bus_lines failed"
           osmium cat bus_stops1.osm.pbf -f osm -o /tmp/bus_stops1.osm || echo "WARN: cat bus_stops1 failed"
           osmium cat bus_stops2.osm.pbf -f osm -o /tmp/bus_stops2.osm || echo "WARN: cat bus_stops2 failed"
-
-          ls -lh /tmp/bus_lines.osm /tmp/bus_stops1.osm /tmp/bus_stops2.osm 2>/dev/null || true
 
           python3 - <<'PY'
           import json, os
@@ -443,6 +435,7 @@ jobs:
           rm -rf tiles
           mkdir -p tiles
 
+      # ============ 渲染：字体诊断 + register_fonts + 小测试 ============
       - name: Render tiles z/x/y
         env:
           MIN_Z: ${{ github.event.inputs.min_zoom || '15' }}
@@ -452,7 +445,56 @@ jobs:
           import os, math, time
           import mapnik
 
-          # 与原工作流一致：不调用 register_fonts
+          print("=== FONT DIAGNOSTICS ===")
+          print("mapnik version:", getattr(mapnik, "__version__", "?"))
+          print("mapnik file:", mapnik.__file__)
+          font_attrs = [x for x in dir(mapnik) if "font" in x.lower()]
+          print("font-related attrs:", font_attrs)
+          try:
+              print("register_fonts doc:", mapnik.register_fonts.__doc__)
+          except Exception as e:
+              print("register_fonts doc failed:", e)
+          for attr in ["fonts", "FontEngine"]:
+              print(f"has {attr}:", hasattr(mapnik, attr))
+
+          for d in [
+              "/usr/share/fonts",
+              "/usr/share/fonts/opentype/noto",
+              "/usr/share/fonts/truetype",
+              "/usr/share/fonts/truetype/dejavu",
+              "/usr/share/fonts/truetype/wqy",
+              "/usr/local/share/fonts",
+              os.path.expanduser("~/.fonts"),
+          ]:
+              if os.path.isdir(d):
+                  try:
+                      mapnik.register_fonts(d)
+                      print("registered:", d)
+                  except Exception as e:
+                      print("register_fonts failed:", d, repr(e))
+
+          # 小测试：用 face-name 直接渲染中文
+          test_geojson = "/tmp/rt_test.geojson"
+          with open(test_geojson, "w", encoding="utf-8") as f:
+              f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
+          test_xml = '''<?xml version="1.0" encoding="utf-8"?>
+          <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
+            <Style name="s"><Rule><TextSymbolizer face-name="Noto Sans CJK SC Regular" size="20" fill="black" allow-overlap="true">[name]</TextSymbolizer></Rule></Style>
+            <Layer name="l" srs="+proj=longlat +datum=WGS84 +no_defs"><StyleName>s</StyleName>
+              <Datasource><Parameter name="type">geojson</Parameter><Parameter name="file">/tmp/rt_test.geojson</Parameter></Datasource>
+            </Layer>
+          </Map>'''
+          with open("/tmp/rt_test.xml", "w", encoding="utf-8") as f:
+              f.write(test_xml)
+          try:
+              tm = mapnik.Map(200, 100)
+              mapnik.load_map(tm, "/tmp/rt_test.xml")
+              tm.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
+              mapnik.render_to_file(tm, "/tmp/rt_test.png")
+              print("rt_test rendered OK, size:", os.path.getsize("/tmp/rt_test.png"))
+          except Exception as e:
+              print("rt_test FAILED:", repr(e))
+          print("=== END FONT DIAGNOSTICS ===")
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
           MIN_Z = int(os.environ.get("MIN_Z", "15"))
