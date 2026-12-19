@@ -15,7 +15,7 @@
     const MIN_ZOOM = 13, MAX_ZOOM = 19;
     const map = L.map("map", {
       center: [(BBOX.south + BBOX.north) / 2, (BBOX.west + BBOX.east) / 2],
-      zoom: 16,
+      zoom: 13,
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
       maxBounds: [
@@ -27,10 +27,6 @@
     L.tileLayer("tiles/{z}/{x}/{y}.png", {
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
-      bounds: [
-        [BBOX.south, BBOX.west],
-        [BBOX.north, BBOX.east],
-      ],
       attribution: '&copy; OpenStreetMap 贡献者',
     }).addTo(map);
   </script>
