@@ -10,7 +10,7 @@ on:
         description: "最大 zoom"
         default: "19"
   schedule:
-    cron: '0 */1 * * *'
+    - cron: '0 */1 * * *'
 
 jobs:
   build:
