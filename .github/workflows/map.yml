@@ -37,13 +37,11 @@ jobs:
 
       - name: Install deps
         run: |
-          # 换源（兼容新旧两种 sources 格式；用 | 作分隔符避免 / 冲突）
           sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
           sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' /etc/apt/sources.list 2>/dev/null || true
 
           sudo apt-get update -o Acquire::http::Timeout=15 -o Acquire::Retries=3
 
-          # 只装 libmapnik-dev（自动带正确版本 runtime），不要写死 libmapnik3.1
           sudo apt-get install -y -o Acquire::http::Timeout=15 -o Acquire::Retries=3 \
             osmium-tool osm2pgsql \
             mapnik-utils libmapnik-dev \
@@ -55,13 +53,10 @@ jobs:
             python3-psycopg2 python3-yaml python3-requests \
             gdal-bin libgdal-dev
 
-          # 刷新字体缓存
           sudo fc-cache -fv
 
-          # 可选：若 python3-mapnik 存在则装（26.04 一般没有，不装也不影响）
           sudo apt-get install -y python3-mapnik 2>/dev/null || echo "python3-mapnik not available, will use pip"
 
-          # mapnik python 绑定走 pip（apt 的 python3-mapnik 已移除）
           python3 -m pip install --upgrade pip
           python3 -m pip install mapnik || \
             python3 -m pip install --no-binary :all: mapnik
@@ -155,7 +150,6 @@ jobs:
             -S carto/openstreetmap-carto-flex.lua \
             street.osm.pbf
 
-      # ============ 安装 SQL 函数（含 line-widths.sql） ============
       - name: Install SQL functions, indexes, common-values
         env:
           PGPASSWORD: postgres
@@ -184,14 +178,13 @@ jobs:
           cd carto
           python3 scripts/get-external-data.py || echo "WARNING: external data download failed, continuing"
 
-      # ============ 动态探测字体 + 改 TCP（方案1：FontSet 只放 CJK 字体） ============
+      # 保持方案 1：FontSet 只放 CJK 字体（不改）
       - name: Force Fonts & Patch TCP
         run: |
           cd carto
           python3 - <<'PY'
           import re, os, subprocess
 
-          # 动态探测实际可用的 CJK 字体族名
           out = subprocess.check_output(["fc-list", ":", "family"], text=True, errors="ignore")
           families = set()
           for line in out.splitlines():
@@ -231,8 +224,6 @@ jobs:
 
           print("Picked fonts:", sc_regular, "/", sc_bold, "/", sc_italic)
 
-          # 方案1：FontSet 只放 CJK 字体，不 fallback 到无中文字体
-          # 用显式 \n 拼接，避免三引号多行字符串的缩进问题
           fonts_mss = (
               f'@book-fonts:    "{sc_regular}";\n'
               f'@bold-fonts:    "{sc_bold}", "{sc_regular}";\n'
@@ -267,7 +258,34 @@ jobs:
           carto -a "3.0.22" project.mml > mapnik.xml
           ls -lh mapnik.xml
 
-      # ============ 调试：确认 XML 结构 + FontSet 内容 ============
+      # ============ 唯一新增：修正 FontSet 的 face-name → face ============
+      - name: Fix Font element attribute (face-name -> face)
+        run: |
+          python3 - <<'PY'
+          import re
+          path = "carto/mapnik.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              src = f.read()
+
+          n1 = src.count('<Font face-name=')
+          n2 = src.count('<Font face=')
+          print(f"before: <Font face-name= count={n1}, <Font face= count={n2}")
+
+          if n1 > 0:
+              src = src.replace('<Font face-name=', '<Font face=')
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(src)
+              print("replaced <Font face-name= -> <Font face=")
+          else:
+              print("no <Font face-name= found, nothing to replace")
+
+          # 打印 FontSet 原始 XML 片段以便确认
+          m = re.search(r'<FontSet.*?</FontSet>', src, re.S)
+          if m:
+              print("FontSet sample:")
+              print(m.group(0)[:800])
+          PY
+
       - name: Inspect mapnik.xml structure and fonts
         run: |
           python3 - <<'PY'
@@ -293,10 +311,9 @@ jobs:
           PY
           echo "===== fonts.mss ====="
           cat carto/style/fonts.mss
-          echo "===== grep fonts.mss in project.mml ====="
-          grep -n "fonts.mss" carto/project.mml || true
+          echo "===== raw FontSet XML ====="
+          grep -A5 "<FontSet" carto/mapnik.xml | head -30
 
-      # ============ 抓取公交数据并转 GeoJSON（带重试 + 容错） ============
       - name: Fetch bus data (Overpass) -> GeoJSON
         run: |
           set +e
@@ -395,7 +412,6 @@ jobs:
               print(f"  {f}: {os.path.getsize(f)} bytes")
           PY
 
-      # ============ 注入公交图层（容错：无效/为空就跳过） ============
       - name: Inject bus layers into mapnik.xml
         run: |
           set +e
@@ -483,13 +499,11 @@ jobs:
           print("Injected bus layers into mapnik.xml")
           PY
 
-      # ============ 清空旧瓦片 ============
       - name: Clean old tiles
         run: |
           rm -rf tiles
           mkdir -p tiles
 
-      # ============ 按 z/x/y 渲染瓦片 ============
       - name: Render tiles z/x/y
         env:
           MIN_Z: ${{ github.event.inputs.min_zoom || '15' }}
@@ -498,9 +512,6 @@ jobs:
           python3 - <<'PY'
           import os, math, time
           import mapnik
-
-          # 不调用 mapnik.register_fonts()：mapnik 默认扫描系统字体目录；
-          # 手动 register_fonts 在部分版本会重置字体表导致默认字体丢失 → 方块。
 
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
           MIN_Z = int(os.environ.get("MIN_Z", "15"))
@@ -559,7 +570,6 @@ jobs:
           print(f"ALL DONE: {total} tiles in {time.time()-t_start:.1f}s")
           PY
 
-      # ============ 提交瓦片回仓库 ============
       - name: Commit tiles to repo
         run: |
           git config user.name "github-actions[bot]"
