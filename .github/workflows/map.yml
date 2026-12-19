@@ -558,11 +558,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          # 先拉取远端最新提交，避免 push 被拒
+          git pull --rebase origin "${GITHUB_REF_NAME}" || true
+
           git add -A tiles
 
           if git diff --cached --quiet; then
             echo "No tile changes."
           else
             git commit -m "chore(tiles): update rendered tiles [$(date -u +%Y-%m-%dT%H:%M:%SZ)]"
-            git push || git push --force-with-lease
+            git push origin "HEAD:${GITHUB_REF_NAME}" || {
+            echo "push failed, retrying with pull --rebase..."
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}"}
           fi
