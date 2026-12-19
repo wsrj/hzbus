@@ -9,10 +9,10 @@
 </head>
 <body>
   <div id="map"></div>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="leaflet/leaflet.js"></script>
   <script>
     const BBOX = { south: 23.0651516, west: 114.3907642, north: 23.1029444, east: 114.4153976 };
-    const MIN_ZOOM = 15, MAX_ZOOM = 18;
+    const MIN_ZOOM = 14, MAX_ZOOM = 19;
     const map = L.map("map", {
       center: [(BBOX.south + BBOX.north) / 2, (BBOX.west + BBOX.east) / 2],
       zoom: 16,
