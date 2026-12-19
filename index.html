@@ -22,6 +22,10 @@
     L.tileLayer("tiles/{z}/{x}/{y}.png", {
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
+      bounds: [
+        [BBOX.south, BBOX.west],
+        [BBOX.north, BBOX.east],
+      ],
       attribution: '&copy; OpenStreetMap 贡献者',
     }).addTo(map);
   </script>
