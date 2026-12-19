@@ -307,8 +307,8 @@ jobs:
               if tags.get("route") not in ("bus", "trolleybus"):
                   continue
               name = tags.get("name", "bus")
-              ref = tags.get("ref", "")
-              label = f"{ref} {name}".strip()
+              ref = tags.get("ref", "") or tags.get("name", "")
+              label = f"{tags.get('ref', '')} {name}".strip()
               for mtype, mref in members:
                   if mtype == "way" and mref in ways:
                       coords = [nodes[n] for n in ways[mref] if n in nodes]
@@ -343,6 +343,7 @@ jobs:
               print(f"  {f}: {os.path.getsize(f)} bytes")
           PY
 
+      # ============ 注入公交图层（含线路编号 + 站名标注） ============
       - name: Inject bus layers into mapnik.xml
         run: |
           set +e
@@ -392,11 +393,13 @@ jobs:
           <Style name="bus_lines_style">
             <Rule>
               <LineSymbolizer stroke="#1565C0" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.85"/>
+              <TextSymbolizer face-name="Noto Sans CJK SC Regular" size="11" fill="#1565C0" halo-fill="rgba(255,255,255,0.9)" halo-radius="1.5" placement="line" allow-overlap="false" spacing="120" min-distance="60">[ref]</TextSymbolizer>
             </Rule>
           </Style>
           <Style name="bus_stops_style">
             <Rule>
               <MarkersSymbolizer allow-overlap="true" fill="#FFFFFF" stroke="#D32F2F" stroke-width="1.5" width="8" height="8"/>
+              <TextSymbolizer face-name="Noto Sans CJK SC Regular" size="9" fill="#333333" halo-fill="rgba(255,255,255,0.85)" halo-radius="1" dy="-10" allow-overlap="false">[name]</TextSymbolizer>
             </Rule>
           </Style>
           """
@@ -427,7 +430,7 @@ jobs:
           with open(xml_path, "w", encoding="utf-8") as f:
               f.write(new_src)
 
-          print("Injected bus layers into mapnik.xml")
+          print("Injected bus layers into mapnik.xml (with ref + name labels)")
           PY
 
       - name: Clean old tiles
@@ -435,28 +438,17 @@ jobs:
           rm -rf tiles
           mkdir -p tiles
 
-      # ============ 渲染：字体诊断 + register_fonts + 小测试 ============
+      # ============ 渲染：字体注册 + 14–19 ============
       - name: Render tiles z/x/y
         env:
-          MIN_Z: ${{ github.event.inputs.min_zoom || '15' }}
-          MAX_Z: ${{ github.event.inputs.max_zoom || '18' }}
+          MIN_Z: ${{ github.event.inputs.min_zoom || '14' }}
+          MAX_Z: ${{ github.event.inputs.max_zoom || '19' }}
         run: |
           python3 - <<'PY'
           import os, math, time
           import mapnik
 
-          print("=== FONT DIAGNOSTICS ===")
-          print("mapnik version:", getattr(mapnik, "__version__", "?"))
-          print("mapnik file:", mapnik.__file__)
-          font_attrs = [x for x in dir(mapnik) if "font" in x.lower()]
-          print("font-related attrs:", font_attrs)
-          try:
-              print("register_fonts doc:", mapnik.register_fonts.__doc__)
-          except Exception as e:
-              print("register_fonts doc failed:", e)
-          for attr in ["fonts", "FontEngine"]:
-              print(f"has {attr}:", hasattr(mapnik, attr))
-
+          # pip mapnik 默认不扫描系统字体目录，显式注册（register_fonts 本身递归，无 recurse 参数）
           for d in [
               "/usr/share/fonts",
               "/usr/share/fonts/opentype/noto",
@@ -469,36 +461,12 @@ jobs:
               if os.path.isdir(d):
                   try:
                       mapnik.register_fonts(d)
-                      print("registered:", d)
                   except Exception as e:
                       print("register_fonts failed:", d, repr(e))
 
-          # 小测试：用 face-name 直接渲染中文
-          test_geojson = "/tmp/rt_test.geojson"
-          with open(test_geojson, "w", encoding="utf-8") as f:
-              f.write('{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"测试"},"geometry":{"type":"Point","coordinates":[114.4,23.08]}}]}')
-          test_xml = '''<?xml version="1.0" encoding="utf-8"?>
-          <Map background-color="white" srs="+proj=longlat +datum=WGS84 +no_defs">
-            <Style name="s"><Rule><TextSymbolizer face-name="Noto Sans CJK SC Regular" size="20" fill="black" allow-overlap="true">[name]</TextSymbolizer></Rule></Style>
-            <Layer name="l" srs="+proj=longlat +datum=WGS84 +no_defs"><StyleName>s</StyleName>
-              <Datasource><Parameter name="type">geojson</Parameter><Parameter name="file">/tmp/rt_test.geojson</Parameter></Datasource>
-            </Layer>
-          </Map>'''
-          with open("/tmp/rt_test.xml", "w", encoding="utf-8") as f:
-              f.write(test_xml)
-          try:
-              tm = mapnik.Map(200, 100)
-              mapnik.load_map(tm, "/tmp/rt_test.xml")
-              tm.zoom_to_box(mapnik.Box2d(114.39, 23.07, 114.41, 23.09))
-              mapnik.render_to_file(tm, "/tmp/rt_test.png")
-              print("rt_test rendered OK, size:", os.path.getsize("/tmp/rt_test.png"))
-          except Exception as e:
-              print("rt_test FAILED:", repr(e))
-          print("=== END FONT DIAGNOSTICS ===")
-
           S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
-          MIN_Z = int(os.environ.get("MIN_Z", "15"))
-          MAX_Z = int(os.environ.get("MAX_Z", "18"))
+          MIN_Z = int(os.environ.get("MIN_Z", "14"))
+          MAX_Z = int(os.environ.get("MAX_Z", "19"))
 
           WORLD = 20037508.342789244
           TILE = 256
@@ -553,6 +521,7 @@ jobs:
           print(f"ALL DONE: {total} tiles in {time.time()-t_start:.1f}s")
           PY
 
+      # ============ 提交瓦片（含 pull --rebase 容错） ============
       - name: Commit tiles to repo
         run: |
           git config user.name "github-actions[bot]"
@@ -567,16 +536,17 @@ jobs:
 
           git commit -m "chore(tiles): update rendered tiles [$(date -u +%Y-%m-%dT%H:%M:%SZ)]"
 
-          # 同步远端最新（你在 workflow 运行期间推的新提交）
-          git pull --rebase origin "${GITHUB_REF_NAME}" || {
-            echo "pull --rebase conflict, preferring local tiles"
-            # tiles 冲突时用本地新渲染覆盖
-            git checkout --theirs tiles 2>/dev/null || true
-            git add tiles
-            GIT_EDITOR=true git rebase --continue || {
+          git fetch origin "${GITHUB_REF_NAME}"
+          if ! git rebase "origin/${GITHUB_REF_NAME}"; then
+            echo "rebase conflict, checking..."
+            if git diff --name-only --diff-filter=U | grep -v '^tiles/'; then
+              echo "Non-tiles conflict, abort"
               git rebase --abort
               exit 1
-            }
-          }
+            fi
+            git checkout --theirs tiles 2>/dev/null || true
+            git add tiles
+            GIT_EDITOR=true git rebase --continue
+          fi
 
           git push origin "HEAD:${GITHUB_REF_NAME}"
