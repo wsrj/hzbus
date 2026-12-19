@@ -114,7 +114,7 @@ jobs:
       - name: Extract street bbox (Expanded)
         run: |
           osmium extract \
-            -b 114.37,23.05,114.44,23.12 \
+            -b 114.1189629,22.9171720,114.7885925,23.4162036 \
             --strategy smart \
             guangdong.osm.pbf -o street_raw.osm.pbf
 
@@ -482,8 +482,8 @@ jobs:
                   except Exception as e:
                       print("register_fonts failed:", d, repr(e))
 
-          S, W, N, E = 23.0651516, 114.3907642, 23.1029444, 114.4153976
-          MIN_Z = int(os.environ.get("MIN_Z", "14"))
+          S, W, N, E = 22.9171720, 114.1189629, 23.4162036, 114.7885925
+          MIN_Z = int(os.environ.get("MIN_Z", "13"))
           MAX_Z = int(os.environ.get("MAX_Z", "19"))
 
           WORLD = 20037508.342789244
