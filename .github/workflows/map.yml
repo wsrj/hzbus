@@ -5,7 +5,7 @@ on:
     inputs:
       min_zoom:
         description: "最小 zoom"
-        default: "13"
+        default: "12"
       max_zoom:
         description: "最大 zoom"
         default: "16"
@@ -483,8 +483,8 @@ jobs:
                       print("register_fonts failed:", d, repr(e))
 
           S, W, N, E = 22.9171720, 114.1189629, 23.4162036, 114.7885925
-          MIN_Z = int(os.environ.get("MIN_Z", "13"))
-          MAX_Z = int(os.environ.get("MAX_Z", "19"))
+          MIN_Z = int(os.environ.get("MIN_Z", "12"))
+          MAX_Z = int(os.environ.get("MAX_Z", "16"))
 
           WORLD = 20037508.342789244
           TILE = 256
