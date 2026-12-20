@@ -11,23 +11,32 @@
   <div id="map"></div>
   <script src="leaflet/leaflet.js"></script>
   <script>
-    const BBOX = { south: 23.0651516, west: 114.3907642, north: 23.1029444, east: 114.4153976 };
-    const MIN_ZOOM = 12, MAX_ZOOM = 16;
+    const BBOX = {
+      south: 22.9171720,
+      west:  114.1189629,
+      north: 23.4162036,
+      east:  114.7885925,
+    };
+    const MIN_ZOOM = 12, MAX_ZOOM = 17;
     const map = L.map("map", {
-      center: [(BBOX.south + BBOX.north) / 2, (BBOX.west + BBOX.east) / 2],
-      zoom: 13,
+      center: [23.11252, 114.41270],
+      zoom: MIN_ZOOM,
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
+      maxBounds: [
+        [BBOX.south, BBOX.west],
+        [BBOX.north, BBOX.east],
+      ],
     });
     map.attributionControl.setPrefix(false);
     L.tileLayer("tiles/{z}/{x}/{y}.png", {
       minZoom: MIN_ZOOM,
       maxZoom: MAX_ZOOM,
       attribution: '&copy; OpenStreetMap 贡献者',
-      /*bounds: [
+      bounds: [
         [BBOX.south, BBOX.west],
         [BBOX.north, BBOX.east],
-      ],*/
+      ],
     }).addTo(map);
     L.control.scale({ imperial: false }).addTo(map);
   </script>
