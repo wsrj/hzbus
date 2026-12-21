@@ -5,10 +5,10 @@ on:
     inputs:
       min_zoom:
         description: "最小 zoom"
-        default: "12"
+        default: "10"
       max_zoom:
         description: "最大 zoom"
-        default: "17"
+        default: "16"
   schedule:
     - cron: '0 */6 * * *'
 
@@ -456,11 +456,11 @@ jobs:
           rm -rf tiles
           mkdir -p tiles
 
-      # ============ 渲染：字体注册 + 12–17 ============
+      # ============ 渲染：字体注册 + 10–16 ============
       - name: Render tiles z/x/y
         env:
-          MIN_Z: ${{ github.event.inputs.min_zoom || '12' }}
-          MAX_Z: ${{ github.event.inputs.max_zoom || '17' }}
+          MIN_Z: ${{ github.event.inputs.min_zoom || '10' }}
+          MAX_Z: ${{ github.event.inputs.max_zoom || '16' }}
         run: |
           python3 - <<'PY'
           import os, math, time
