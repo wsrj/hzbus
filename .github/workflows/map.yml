@@ -483,11 +483,11 @@ jobs:
                       print("register_fonts failed:", d, repr(e))
 
           S, W, N, E = 22.9171720, 114.1189629, 23.4162036, 114.7885925
-          MIN_Z = int(os.environ.get("MIN_Z", "12"))
+          MIN_Z = int(os.environ.get("MIN_Z", "10"))
           MAX_Z = int(os.environ.get("MAX_Z", "16"))
 
           WORLD = 20037508.342789244
-          TILE = 256
+          TILE = 384
 
           def lonlat_to_tile(lon, lat, z):
               lat_rad = math.radians(lat)
@@ -521,7 +521,7 @@ jobs:
               m = mapnik.Map(TILE, TILE)
               mapnik.load_map(m, "carto/mapnik.xml")
               m.srs = "+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs"
-              m.buffer_size = 64
+              m.buffer_size = 96
 
               count = 0
               for x in range(x_min, x_max + 1):
