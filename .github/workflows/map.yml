@@ -33,6 +33,26 @@ jobs:
           --health-retries 5
 
     steps:
+      - name: Check Geofabrik connectivity
+        run: |
+          set -euo pipefail
+          URLS=(
+            "https://download.geofabrik.de/asia/china/guangdong-latest.osm.pbf"
+            "https://download2.geofabrik.de/asia/china/guangdong-latest.osm.pbf"
+          )
+          OK=0
+          for url in "${URLS[@]}"; do
+            for i in 1 2 3; do
+              if curl -4 -L --fail --show-error \
+                --connect-timeout 15 --max-time 30 \
+                -r 0-0 "$url" -o /dev/null 2>/dev/null; then
+                OK=1; echo "OK: $url"; break 2
+              fi
+              sleep 10
+            done
+          done
+          [ "$OK" -eq 1 ] || { echo "::error::Geofabrik unreachable"; exit 1; }
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
